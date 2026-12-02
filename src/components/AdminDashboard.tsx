@@ -74,6 +74,7 @@ import { StorageService } from '../services/storage';
 import { ImageGenService, GeneratedSolarAsset } from '../services/imageGen';
 import { DashboardCharts } from './DashboardCharts';
 import { MediaSelectorModal } from './MediaSelectorModal';
+import { SiteAnalyticsPanel } from './SiteAnalyticsPanel';
 import { 
   buildThirtyDaySeries, 
   calculateChannelBreakdown, 
@@ -188,7 +189,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   // Active Menu Section
   const [activeSection, setActiveSection] = useState<
-    'overview' | 'homepage_studio' | 'products' | 'projects' | 'blog_posts' | 'about_editor' | 'media_library' | 'partners' | 'security_users' | 'woocommerce_sync' | 'reviews_scraper' | 'leads_orders' | 'audit_logs'
+    'overview' | 'site_analytics' | 'homepage_studio' | 'products' | 'projects' | 'blog_posts' | 'about_editor' | 'media_library' | 'partners' | 'security_users' | 'woocommerce_sync' | 'reviews_scraper' | 'leads_orders' | 'audit_logs'
   >('overview');
 
   // Media Selector Modal State
@@ -214,7 +215,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     name: '',
     slug: '',
     description: '',
-    imageUrl: 'https://shantisdesigns.co.ke/wp-content/uploads/2026/11/Horay-N-Type-Solar-Panels-1.png',
+    imageUrl: '/wp-content/uploads/2026/11/Horay-N-Type-Solar-Panels-1.png',
   });
 
   // --- SLIDE-OVER DRAWER MODAL STATES ---
@@ -240,7 +241,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     productVisibility: 'visible' as ProductVisibility,
     shortDescription: '',
     description: '',
-    imageUrl: 'https://shantisdesigns.co.ke/wp-content/uploads/2026/11/Horay-N-Type-Solar-Panels-1.png',
+    imageUrl: '/wp-content/uploads/2026/11/Horay-N-Type-Solar-Panels-1.png',
     featured: false,
     warranty: '5 Years Manufacturer Warranty',
     weight: '25 kg',
@@ -261,7 +262,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     panelsCount: '92x 550W Tier-1 Mono Panels',
     inverterSpecs: 'Growatt 50kW 3-Phase Inverter',
     batterySpecs: 'Grid-Tied Zero Export',
-    imageUrl: 'https://shantisprojects.lovable.app/__l5e/assets-v1/0f44c6c4-ebd7-4883-bae0-17c6dbe786a5/tatu-city.jpg',
+    imageUrl: '/assets/projects/tatu-city.jpg',
     gallery: [] as string[],
     videoUrl: '',
     videos: [] as string[],
@@ -282,7 +283,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     content: '',
     metaDescription: '',
     author: 'Shantis Designs Solar Solutions',
-    imageUrl: 'https://shantisdesigns.co.ke/wp-content/uploads/2026/11/Horay-N-Type-Solar-Panels-1.png',
+    imageUrl: '/wp-content/uploads/2026/11/Horay-N-Type-Solar-Panels-1.png',
     tags: 'Solar Kenya, EPRA, KPLC Bill Reduction'
   });
 
@@ -338,10 +339,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [draftConfig, setDraftConfig] = useState<HomepageConfig>(homepageState.draft);
   const [homepageSaveSuccess, setHomepageSaveSuccess] = useState('');
 
-  // WooCommerce Sync & Scraper State
-  const [scrapeUrl, setScrapeUrl] = useState('https://shantisdesigns.co.ke/shop/');
-  const [isScraping, setIsScraping] = useState(false);
-  const [scrapeSuccessMsg, setScrapeSuccessMsg] = useState('');
+  // Database Sync State
   const [isSyncingWc, setIsSyncingWc] = useState(false);
 
   // M-Pesa Verification & Custom API Keys State
@@ -1172,7 +1170,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       name: '',
       slug: '',
       description: '',
-      imageUrl: 'https://shantisdesigns.co.ke/wp-content/uploads/2026/11/Horay-N-Type-Solar-Panels-1.png',
+      imageUrl: '/wp-content/uploads/2026/11/Horay-N-Type-Solar-Panels-1.png',
     });
     onDataUpdated();
     showNotice('success', 'Category saved to SQL database.');
@@ -1471,6 +1469,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   >
                     <Layout className="w-4 h-4 shrink-0" />
                     <span>Dashboard</span>
+                  </button>
+
+                  {/* Site Analytics (Site Kit — Page Views, Clicks, Searches & GA4) */}
+                  <button
+                    onClick={() => setActiveSection('site_analytics')}
+                    className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-left font-medium transition-all cursor-pointer ${
+                      activeSection === 'site_analytics'
+                        ? 'bg-[#252A30] text-white font-semibold shadow-2xs'
+                        : 'hover:bg-[#1E2227] hover:text-white'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3">
+                      <BarChart3 className="w-4 h-4 shrink-0 text-[#238B3D]" />
+                      <span>Site Analytics</span>
+                    </div>
+                    <span className="text-[10px] text-emerald-400 font-bold">Live</span>
                   </button>
 
                   {/* Product (WooCommerce Products & Categories) */}
@@ -1798,7 +1812,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               regularPrice: 0, salePrice: '', stock: 10, manageStock: true,
                               stockStatus: 'instock', productType: 'simple', productVisibility: 'visible',
                               shortDescription: '', description: '',
-                              imageUrl: 'https://shantisdesigns.co.ke/wp-content/uploads/2026/11/Horay-N-Type-Solar-Panels-1.png',
+                              imageUrl: '/wp-content/uploads/2026/11/Horay-N-Type-Solar-Panels-1.png',
                               featured: false, warranty: '5 Years Warranty', weight: '25 kg', dimensions: '1800 x 1000 mm'
                             });
                             setActiveDrawer('product');
@@ -1815,8 +1829,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               title: '', client: '', location: 'Nairobi, Kenya', category: 'commercial',
                               categoryName: 'Commercial & Industrial', systemSize: '50kWp Rooftop',
                               panelsCount: '92x 550W Panels', inverterSpecs: 'Growatt 50kW',
-                              batterySpecs: 'Grid-Tied', imageUrl: 'https://shantisprojects.lovable.app/__l5e/assets-v1/0f44c6c4-ebd7-4883-bae0-17c6dbe786a5/tatu-city.jpg',
-                              gallery: ['https://shantisprojects.lovable.app/__l5e/assets-v1/0f44c6c4-ebd7-4883-bae0-17c6dbe786a5/tatu-city.jpg'],
+                              batterySpecs: 'Grid-Tied', imageUrl: '/assets/projects/tatu-city.jpg',
+                              gallery: ['/assets/projects/tatu-city.jpg'],
                               videoUrl: '', videos: [], seoKeywords: '',
                               completionDate: 'October 2026', kplcSavings: 'KES 180,000/month', description: '', featured: true
                             });
@@ -2547,7 +2561,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                   subtitle: 'Turnkey design, supply, and installation across Kenya.',
                                   description: 'Professional EPRA-certified engineering for homes and businesses.',
                                   capacity_range: '5kW - 100kW',
-                                  image_url: 'https://shantisdesigns.co.ke/wp-content/uploads/2026/01/WhatsApp-Image-2026-01-20-at-08.33.51.jpeg',
+                                  image_url: '/assets/aistudio/IMG-20261102-WA0024_c3825f9c.jpg',
                                   highlight_metric: 'EPRA Certified Installation',
                                 },
                               ],
@@ -2682,7 +2696,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             regularPrice: 0, salePrice: '', stock: 10, manageStock: true,
                             stockStatus: 'instock', productType: 'simple', productVisibility: 'visible',
                             shortDescription: '', description: '',
-                            imageUrl: 'https://shantisdesigns.co.ke/wp-content/uploads/2026/11/Horay-N-Type-Solar-Panels-1.png',
+                            imageUrl: '/wp-content/uploads/2026/11/Horay-N-Type-Solar-Panels-1.png',
                             featured: false, warranty: '5 Years Warranty', weight: '25 kg', dimensions: '1800 x 1000 mm'
                           });
                           setActiveDrawer('product');
@@ -3606,7 +3620,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         Projects, Portfolios & Installation Gallery Manager ({projects.length} Projects)
                       </h3>
                       <p className="text-xs text-slate-500">
-                        Edit project details, specs, KPLC savings, and add/remove/reorder project gallery images in SQLite
+                        Edit project details, mark Featured Case Studies, update specs/KPLC savings, and manage gallery photos & videos in SQL
                       </p>
                     </div>
 
@@ -3618,8 +3632,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           categoryName: 'Commercial & Industrial', systemSize: '50kWp Rooftop',
                           panelsCount: '92x 550W Panels', inverterSpecs: 'Growatt 50kW',
                           batterySpecs: 'Grid-Tied',
-                          imageUrl: 'https://shantisdesigns.co.ke/wp-content/uploads/2026/01/WhatsApp-Image-2026-01-20-at-08.33.51.jpeg',
-                          gallery: ['https://shantisdesigns.co.ke/wp-content/uploads/2026/01/WhatsApp-Image-2026-01-20-at-08.33.51.jpeg'],
+                          imageUrl: '/assets/aistudio/WhatsApp_Image_2026-11-20_at_08.50.02_8cd7b0e7.jpeg',
+                          gallery: ['/assets/aistudio/WhatsApp_Image_2026-11-20_at_08.50.02_8cd7b0e7.jpeg'],
                           videoUrl: '',
                           videos: [],
                           seoKeywords: '',
@@ -3634,11 +3648,84 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </button>
                   </div>
 
+                  {/* FEATURED CASE STUDIES MANAGER SECTION */}
+                  {(() => {
+                    const featuredList = [...projects]
+                      .filter((p) => Boolean(p.featured))
+                      .sort((a, b) => Number(b.id) - Number(a.id));
+                    return (
+                      <div className="bg-amber-50/70 border border-amber-200 rounded-2xl p-4 space-y-3">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <div className="w-8 h-8 rounded-xl bg-[#F58220] text-white flex items-center justify-center shrink-0">
+                              <Star className="w-4 h-4 fill-white" />
+                            </div>
+                            <div>
+                              <h4 className="font-extrabold text-sm text-slate-900">
+                                Featured Case Studies ({featuredList.length} Active)
+                              </h4>
+                              <p className="text-[11px] text-slate-600">
+                                Projects marked as Featured appear in the top &ldquo;Featured case studies&rdquo; showcase on the Projects page. Toggle any project card below or inside Edit Project.
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+
+                        {featuredList.length === 0 ? (
+                          <p className="text-xs text-amber-900 bg-white/80 border border-amber-200 rounded-xl px-3 py-2">
+                            No projects are currently marked as Featured Case Studies. Click &ldquo;Mark Featured&rdquo; on any project card below to pin it to the Featured section.
+                          </p>
+                        ) : (
+                          <div className="flex flex-wrap gap-2">
+                            {featuredList.map((fp) => (
+                              <div
+                                key={`featured-pill-${fp.id}`}
+                                className="inline-flex items-center gap-2 bg-white border border-amber-300 rounded-xl pl-2 pr-2.5 py-1.5 shadow-2xs"
+                              >
+                                <img
+                                  src={fp.image_url}
+                                  alt={fp.title}
+                                  className="w-7 h-7 rounded-lg object-cover border border-slate-200 shrink-0"
+                                />
+                                <div className="min-w-0">
+                                  <p className="text-xs font-bold text-slate-900 max-w-[220px] truncate">{fp.title}</p>
+                                  <p className="text-[10px] text-slate-500 truncate">{fp.location}</p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    const res = await StorageService.updateProject({ ...fp, featured: false });
+                                    if (!res.ok) {
+                                      showNotice('error', res.error || 'Failed to update featured status.');
+                                      return;
+                                    }
+                                    onDataUpdated();
+                                    showNotice('success', `Removed "${fp.title}" from Featured Case Studies.`);
+                                  }}
+                                  className="ml-1 text-[10px] font-bold text-red-600 hover:text-red-800 bg-red-50 hover:bg-red-100 px-2 py-1 rounded-lg cursor-pointer transition-colors"
+                                  title="Remove from Featured Case Studies"
+                                >
+                                  Unfeature
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     {[...projects].sort((a, b) => Number(b.id) - Number(a.id)).map((proj) => {
                       const galleryList = proj.gallery && proj.gallery.length > 0 ? proj.gallery : [proj.image_url];
+                      const isFeatured = Boolean(proj.featured);
                       return (
-                        <div key={proj.id} className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-2xs flex flex-col justify-between">
+                        <div
+                          key={proj.id}
+                          className={`bg-white rounded-2xl border overflow-hidden shadow-2xs flex flex-col justify-between ${
+                            isFeatured ? 'border-amber-300 ring-1 ring-amber-200/70' : 'border-slate-200'
+                          }`}
+                        >
                           <div>
                             <div className="flex gap-4 p-4 border-b border-slate-100">
                               <img
@@ -3647,10 +3734,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 className="w-24 h-24 rounded-xl object-cover border border-slate-200 shrink-0"
                               />
                               <div className="min-w-0 flex-1 space-y-1">
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="bg-emerald-100 text-[#238B3D] text-[10px] font-bold px-2 py-0.5 rounded uppercase">
-                                    {proj.system_size}
-                                  </span>
+                                <div className="flex items-center justify-between gap-2 flex-wrap">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="bg-emerald-100 text-[#238B3D] text-[10px] font-bold px-2 py-0.5 rounded uppercase">
+                                      {proj.system_size}
+                                    </span>
+                                    {isFeatured && (
+                                      <span className="inline-flex items-center gap-1 bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-extrabold px-2 py-0.5 rounded uppercase">
+                                        <Star className="w-2.5 h-2.5 fill-[#F58220] text-[#F58220]" />
+                                        Featured Case Study
+                                      </span>
+                                    )}
+                                  </div>
                                   <span className="text-[11px] font-bold text-slate-500">
                                     {galleryList.length} Photos in Gallery
                                   </span>
@@ -3709,9 +3804,38 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             </div>
                           </div>
 
-                          <div className="p-3 bg-white flex items-center justify-between text-xs">
+                          <div className="p-3 bg-white flex flex-wrap items-center justify-between gap-2 text-xs">
                             <span className="text-slate-400 text-[11px]">Completed: {proj.completion_date}</span>
-                            <div className="flex items-center gap-3">
+                            <div className="flex items-center gap-2.5 flex-wrap">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const nextFeatured = !isFeatured;
+                                  const res = await StorageService.updateProject({
+                                    ...proj,
+                                    featured: nextFeatured,
+                                  });
+                                  if (!res.ok) {
+                                    showNotice('error', res.error || 'Failed to update featured status.');
+                                    return;
+                                  }
+                                  onDataUpdated();
+                                  showNotice(
+                                    'success',
+                                    nextFeatured
+                                      ? `"${proj.title}" marked as a Featured Case Study.`
+                                      : `"${proj.title}" removed from Featured Case Studies.`
+                                  );
+                                }}
+                                className={`inline-flex items-center gap-1 font-bold px-2.5 py-1 rounded-lg border transition-colors cursor-pointer ${
+                                  isFeatured
+                                    ? 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100'
+                                    : 'bg-slate-50 border-slate-200 text-slate-600 hover:border-amber-300 hover:text-amber-800'
+                                }`}
+                              >
+                                <Star className={`w-3.5 h-3.5 ${isFeatured ? 'fill-[#F58220] text-[#F58220]' : 'text-slate-400'}`} />
+                                <span>{isFeatured ? 'Featured' : 'Mark Featured'}</span>
+                              </button>
                               <button
                                 onClick={() => {
                                   setEditingProject(proj);
@@ -3740,7 +3864,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 className="inline-flex items-center gap-1 font-bold text-slate-700 hover:text-[#238B3D] cursor-pointer"
                               >
                                 <Edit3 className="w-3.5 h-3.5" />
-                                <span>Edit Project & Images</span>
+                                <span>Edit</span>
                               </button>
                               <button
                                 onClick={async () => {
@@ -3779,7 +3903,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         setPostForm({
                           title: '', category: 'Solar Guides & Insights', readTime: '5 min read',
                           excerpt: '', content: '', metaDescription: '', author: 'Shantis Designs Engineering Team',
-                          imageUrl: 'https://shantisdesigns.co.ke/wp-content/uploads/2026/11/Horay-N-Type-Solar-Panels-1.png',
+                          imageUrl: '/wp-content/uploads/2026/11/Horay-N-Type-Solar-Panels-1.png',
                           tags: 'Solar Panels Kenya, Shantis Designs, Clean Energy Africa'
                         });
                         setActiveDrawer('blog');
@@ -4440,15 +4564,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               )}
 
-              {/* 10. WOOCOMMERCE & SQLITE SYNC */}
+              {/* 10. MYSQL / PHPMYADMIN DATABASE SYNC */}
               {activeSection === 'woocommerce_sync' && (
                 <div className="space-y-4">
                   <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-4">
                     <div className="flex items-center justify-between">
                       <div>
-                        <h3 className="font-extrabold text-base text-slate-900">WooCommerce & SQLite Database Synchronization</h3>
+                        <h3 className="font-extrabold text-base text-slate-900">MySQL (phpMyAdmin) Live Database Synchronization</h3>
                         <p className="text-xs text-slate-500">
-                          Synchronize all {products.length} products, {categories.length} categories, {projects.length} projects, 95+ project images, and permalinks with shantisdesigns.co.ke
+                          All {products.length} products, {categories.length} categories, {projects.length} projects, media assets, orders, and reviews are stored and served directly from your MySQL database.
                         </p>
                       </div>
                       <button
@@ -4457,17 +4581,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         className="inline-flex items-center gap-2 bg-[#238B3D] hover:bg-[#1b6b2f] text-white text-xs font-bold px-4 py-2.5 rounded-xl cursor-pointer shadow-sm"
                       >
                         <RefreshCw className={`w-4 h-4 ${isSyncingWc ? 'animate-spin' : ''}`} />
-                        <span>{isSyncingWc ? 'Synchronizing SQLite & Permalinks...' : 'Run Full 2-Way Sync Now'}</span>
+                        <span>{isSyncingWc ? 'Refreshing MySQL Records...' : 'Refresh Live Database Now'}</span>
                       </button>
                     </div>
 
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                       <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200">
-                        <p className="text-slate-500">SQLite Products</p>
+                        <p className="text-slate-500">Database Products</p>
                         <p className="text-xl font-black text-slate-900 mt-0.5">{products.length}</p>
                       </div>
                       <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200">
-                        <p className="text-slate-500">SQLite Categories</p>
+                        <p className="text-slate-500">Database Categories</p>
                         <p className="text-xl font-black text-slate-900 mt-0.5">{categories.length}</p>
                       </div>
                       <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200">
@@ -4481,15 +4605,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </div>
                   </div>
 
-                  {/* M-PESA DARAJA API CUSTOM KEYS & SECRET KEY (HASHED IN SQLITE DATABASE) */}
+                  {/* M-PESA DARAJA API CUSTOM KEYS & SECRET KEY (HASHED IN MYSQL DATABASE) */}
                   <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-4 text-xs">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
                       <div>
                         <h3 className="font-extrabold text-base text-slate-900">
-                          Safaricom M-Pesa Daraja API Custom Keys & Secret Key (Hashed SQLite Storage)
+                          Safaricom M-Pesa Daraja API Custom Keys & Secret Key (Encrypted MySQL Storage)
                         </h3>
                         <p className="text-xs text-slate-500">
-                          Save your custom M-Pesa Consumer Key, Secret Key, Passkey, and Shortcode directly to ./data/shantis_solar.sqlite hashed with scrypt-64
+                          Save your custom M-Pesa Consumer Key, Secret Key, Passkey, and Shortcode directly to your MySQL database encrypted with AES-256-GCM & scrypt-64
                         </p>
                       </div>
                       <span
@@ -4704,6 +4828,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                 </div>
               )}
+
+              {/* 11B. SITE ANALYTICS (SITE KIT) */}
+              {activeSection === 'site_analytics' && <SiteAnalyticsPanel />}
 
               {/* 12. SECURITY & AUDIT LOGS */}
               {activeSection === 'audit_logs' && (
@@ -5315,12 +5442,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </label>
                       <input
                         type="text"
-                        placeholder="e.g. Ruiru solar carport installation, 16kWh LithiumValley W16-E5 Kenya, EPRA Cat CV"
+                        placeholder="e.g. Kenyatta Road solar installation, Deye 8kW hybrid inverter Kenya, solar water heater"
                         value={projectForm.seoKeywords}
                         onChange={(e) => setProjectForm(prev => ({ ...prev, seoKeywords: e.target.value }))}
                         className="w-full px-3 py-2 border border-slate-300 rounded-xl outline-none focus:ring-2 focus:ring-[#238B3D]"
                       />
                     </div>
+
+                    <label className="flex items-start gap-3 p-3.5 bg-amber-50/80 border border-amber-200 rounded-xl cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={projectForm.featured}
+                        onChange={(e) => setProjectForm(prev => ({ ...prev, featured: e.target.checked }))}
+                        className="mt-0.5 w-4 h-4 accent-[#F58220] rounded cursor-pointer"
+                      />
+                      <div>
+                        <span className="font-extrabold text-slate-900 flex items-center gap-1.5">
+                          <Star className="w-3.5 h-3.5 fill-[#F58220] text-[#F58220]" />
+                          Mark as Featured Case Study
+                        </span>
+                        <p className="text-[11px] text-slate-600 mt-0.5">
+                          Pin this installation to the top &ldquo;Featured case studies&rdquo; section on the Projects portfolio page.
+                        </p>
+                      </div>
+                    </label>
 
                     <button
                       type="submit"

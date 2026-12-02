@@ -58,53 +58,121 @@ function normalizeSqlParams(args: any[]): any[] {
   });
 }
 
+function removeDatabaseFiles(dbPath: string): void {
+  for (const suffix of ['', '-wal', '-shm', '-journal']) {
+    try {
+      if (fs.existsSync(dbPath + suffix)) {
+        fs.unlinkSync(dbPath + suffix);
+      }
+    } catch {
+      // ignore unlink error
+    }
+  }
+}
+
 function createCompatibleDatabase(dbPath: string): any {
   const safeRequire = getSafeRequire();
-  try {
-    const BetterSqlite3 = safeRequire('better-sqlite3');
-    const instance = new BetterSqlite3(dbPath);
-    instance.pragma('journal_mode = WAL');
-    instance.pragma('foreign_keys = ON');
-    instance.pragma('synchronous = NORMAL');
-    return instance;
-  } catch (err: any) {
-    // Fallback to Node 22 built-in node:sqlite (zero native prebuild / GLIBC dependency)
-    console.warn('[SQLite] better-sqlite3 unavailable, using built-in node:sqlite:', err?.code || err?.message);
-    const { DatabaseSync } = safeRequire('node:sqlite');
 
-    let rawDb: any;
+  // Prefer Node 22+ built-in node:sqlite when available (avoids GLIBC / native prebuild mismatches on cPanel)
+  let NodeSqlite: any = null;
+  try {
+    NodeSqlite = safeRequire('node:sqlite');
+  } catch {
+    NodeSqlite = null;
+  }
+
+  let BetterSqlite3: any = null;
+  if (!NodeSqlite?.DatabaseSync) {
     try {
-      rawDb = new DatabaseSync(dbPath);
-      const chk = rawDb.prepare('PRAGMA quick_check').get() as any;
-      if (chk && chk.quick_check !== 'ok') {
-        throw new Error('SQLite quick_check failed');
+      BetterSqlite3 = safeRequire('better-sqlite3');
+    } catch (err: any) {
+      console.warn('[SQLite] better-sqlite3 unavailable:', err?.code || err?.message);
+    }
+  }
+
+  if (BetterSqlite3) {
+    let instance: any;
+    try {
+      instance = new BetterSqlite3(dbPath);
+      const checks = instance.pragma('quick_check') as Array<{ quick_check?: string }>;
+      const isHealthy =
+        Array.isArray(checks) &&
+        checks.length === 1 &&
+        checks[0]?.quick_check === 'ok';
+      if (!isHealthy) {
+        throw new Error(`SQLite quick_check failed: ${JSON.stringify(checks).slice(0, 200)}`);
       }
-      // Verify schema is readable
-      rawDb.exec("SELECT name FROM sqlite_master WHERE type='table' LIMIT 1");
-    } catch (openErr: any) {
-      console.warn('[SQLite] Recreating clean SQLite database after check:', openErr?.message);
+      instance.prepare("SELECT name FROM sqlite_master WHERE type='table' LIMIT 1").get();
+
       try {
-        rawDb?.close?.();
+        instance.pragma('journal_mode = DELETE');
+        instance.pragma('foreign_keys = ON');
+        instance.pragma('synchronous = NORMAL');
+        instance.pragma('busy_timeout = 5000');
+      } catch {
+        // Ignore pragma errors on restricted filesystems
+      }
+      return instance;
+    } catch (openErr: any) {
+      try {
+        instance?.close?.();
       } catch {
         // ignore close error
       }
-      for (const suffix of ['', '-wal', '-shm', '-journal']) {
+      const msg = String(openErr?.message || '');
+      const isNativeError =
+        openErr?.code === 'ERR_DLOPEN_FAILED' ||
+        msg.includes('GLIBC_') ||
+        msg.includes('better_sqlite3.node');
+      if (!isNativeError) {
+        console.warn('[SQLite] Corrupted database detected, recreating clean SQLite file:', msg);
+        removeDatabaseFiles(dbPath);
         try {
-          if (fs.existsSync(dbPath + suffix)) fs.unlinkSync(dbPath + suffix);
-        } catch {
-          // ignore unlink error
+          instance = new BetterSqlite3(dbPath);
+          instance.pragma('journal_mode = DELETE');
+          instance.pragma('foreign_keys = ON');
+          instance.pragma('synchronous = NORMAL');
+          instance.pragma('busy_timeout = 5000');
+          return instance;
+        } catch (retryErr: any) {
+          console.warn('[SQLite] better-sqlite3 retry failed, falling back to node:sqlite:', retryErr?.message);
         }
+      } else {
+        console.warn('[SQLite] better-sqlite3 native binary incompatible, using built-in node:sqlite:', msg);
       }
-      rawDb = new DatabaseSync(dbPath);
     }
+  }
 
-    try {
-      rawDb.exec('PRAGMA journal_mode = DELETE');
-      rawDb.exec('PRAGMA foreign_keys = ON');
-      rawDb.exec('PRAGMA synchronous = NORMAL');
-    } catch {
-      // Ignore pragma errors on restricted filesystems
+  // Built-in node:sqlite (zero native prebuild / GLIBC dependency)
+  const { DatabaseSync } = NodeSqlite || safeRequire('node:sqlite');
+
+  let rawDb: any;
+  try {
+    rawDb = new DatabaseSync(dbPath);
+    const chk = rawDb.prepare('PRAGMA quick_check').get() as any;
+    if (chk && chk.quick_check !== 'ok') {
+      throw new Error('SQLite quick_check failed');
     }
+    // Verify schema is readable
+    rawDb.exec("SELECT name FROM sqlite_master WHERE type='table' LIMIT 1");
+  } catch (openErr: any) {
+    console.warn('[SQLite] Recreating clean SQLite database after check:', openErr?.message);
+    try {
+      rawDb?.close?.();
+    } catch {
+      // ignore close error
+    }
+    removeDatabaseFiles(dbPath);
+    rawDb = new DatabaseSync(dbPath);
+  }
+
+  try {
+    rawDb.exec('PRAGMA journal_mode = DELETE');
+    rawDb.exec('PRAGMA foreign_keys = ON');
+    rawDb.exec('PRAGMA synchronous = NORMAL');
+  } catch {
+    // Ignore pragma errors on restricted filesystems
+  }
 
     const compatDb: any = {
       exec(sql: string) {
@@ -153,10 +221,26 @@ function createCompatibleDatabase(dbPath: string): any {
     };
 
     return compatDb;
-  }
 }
 
-export const db: any = createCompatibleDatabase(DB_PATH);
+let _lazyDbInstance: any = null;
+function getLazyDb(): any {
+  if (!_lazyDbInstance) {
+    _lazyDbInstance = createCompatibleDatabase(DB_PATH);
+  }
+  return _lazyDbInstance;
+}
+
+export const db: any = new Proxy(
+  {},
+  {
+    get(_target, prop) {
+      const inst = getLazyDb();
+      const val = inst[prop];
+      return typeof val === 'function' ? val.bind(inst) : val;
+    },
+  }
+);
 
 export interface EPCService {
   id: number;
@@ -180,7 +264,7 @@ export const INITIAL_SERVICES: EPCService[] = [
     short_description: 'Custom 3kW to 15kW hybrid solar PV & LiFePO4 battery backup systems for Kenyan homes with 0ms blackout switchover.',
     description: 'EPRA Contractor Category CV & Vendor Category V1 licensed design and installation of residential hybrid solar systems using Horay N-Type & JA Solar panels, Must, Growatt & Deye hybrid inverters, and Lithium Valley LiFePO4 wall-mounted batteries. Cut KPLC bills by up to 85% across Nairobi, Ruiru, Embakasi, Meru, Mombasa, Kisumu, Nakuru, Isiolo, and Machakos.',
     icon_name: 'Sun',
-    image_url: 'https://shantisprojects.lovable.app/__l5e/assets-v1/0f44c6c4-ebd7-4883-bae0-17c6dbe786a5/tatu-city.jpg',
+    image_url: '/assets/projects/tatu-city.jpg',
     features: [
       'Free site survey & load audit',
       'EPRA Category CV & V1 licensed installation & warranty',
@@ -197,7 +281,7 @@ export const INITIAL_SERVICES: EPCService[] = [
     short_description: 'High-voltage 12kW to 500kW three-phase solar PV and BESS storage plants for schools, churches, hospitals, and factories.',
     description: 'Turnkey Engineering, Procurement, and Construction (EPC) for commercial facilities, secondary schools, churches, and warehouses. Engineered for peak tariff load shifting, generator fuel reduction, and three-phase machinery stability.',
     icon_name: 'Building2',
-    image_url: 'https://shantisprojects.lovable.app/__l5e/assets-v1/681c8ff1-213e-4cc8-9dea-1ff8cc025506/warehouse.jpg',
+    image_url: '/assets/projects/warehouse.jpg',
     features: [
       'Three-phase Deye & Must HV hybrid systems',
       'Rack-mounted high-voltage LiFePO4 BESS',
@@ -214,7 +298,7 @@ export const INITIAL_SERVICES: EPCService[] = [
     short_description: 'Doyin DC and AC/DC Hybrid stainless-steel submersible borehole pumps (0.75HP to 10HP) with MPPT solar controllers.',
     description: 'Complete borehole solarization and surface booster pump installations for farms, ranches, estates, and community water projects in Machakos, Isiolo, Meru, Nakuru, and Kajiado. Zero diesel or monthly electricity pumping costs.',
     icon_name: 'Droplets',
-    image_url: 'https://shantisprojects.lovable.app/__l5e/assets-v1/fb447bc0-6cb0-4aa7-b06e-08cb9baad0c8/kabete-water.jpg',
+    image_url: '/assets/projects/kabete-water.jpg',
     features: [
       'Doyin 304 stainless steel submersible pumps',
       'Dual AC/DC hybrid MPPT solar pump inverters',
@@ -231,7 +315,7 @@ export const INITIAL_SERVICES: EPCService[] = [
     short_description: 'High-pressure evacuated vacuum tube and flat-plate solar water heaters for residential homes, hotels, and hospitals.',
     description: 'Eliminate electric geyser consumption with borosilicate vacuum tube and pressurized thermosyphon solar water heaters. Engineered with 72-hour high-density polyurethane heat retention and corrosion-resistant stainless steel tanks.',
     icon_name: 'Flame',
-    image_url: 'https://shantisdesigns.co.ke/wp-content/uploads/2026/08/WhatsApp-Image-2026-08-06-at-19.48.50.jpeg',
+    image_url: '/wp-content/uploads/2026/08/WhatsApp-Image-2026-08-06-at-19.48.50.jpeg',
     features: [
       '150L, 200L, 250L & 300L pressurized tanks',
       'High-absorption borosilicate vacuum tubes',
@@ -249,7 +333,7 @@ const DEFAULT_HOMEPAGE_CONFIG: HomepageConfig = {
   hero_highlight: 'SOLAR SOLUTIONS',
   hero_subheadline:
     'Genuine Tier-1 Horay N-Type & JA Solar Panels, Must, Growatt & Deye Hybrid Inverters, Lithium Valley LiFePO4 Batteries, EcoFlow Power Backups, and Doyin Submersible Water Pumps.',
-  hero_image_url: 'https://shantisdesigns.co.ke/wp-content/uploads/2026/08/WhatsApp-Image-2026-08-06-at-19.48.50.jpeg',
+  hero_image_url: '/wp-content/uploads/2026/08/WhatsApp-Image-2026-08-06-at-19.48.50.jpeg',
   primary_cta_label: 'Shop Solar Equipment',
   secondary_cta_label: 'Size Your Solar System',
   epc_banner_title: 'Need Turnkey Solar Installation in Kenya?',
@@ -557,6 +641,24 @@ export function initializeDatabase(): void {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS site_analytics_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      event_type TEXT NOT NULL,
+      path TEXT NOT NULL DEFAULT '/',
+      label TEXT NOT NULL DEFAULT '',
+      search_query TEXT NOT NULL DEFAULT '',
+      product_id INTEGER,
+      product_name TEXT NOT NULL DEFAULT '',
+      referrer TEXT NOT NULL DEFAULT '',
+      session_id TEXT NOT NULL DEFAULT '',
+      device_type TEXT NOT NULL DEFAULT 'desktop',
+      ip_hash TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_sqlite_analytics_type ON site_analytics_events(event_type);
+    CREATE INDEX IF NOT EXISTS idx_sqlite_analytics_created ON site_analytics_events(created_at);
   `);
 
   // Ensure new security & payment columns exist on upgraded SQLite DBs
@@ -1680,5 +1782,207 @@ export const SqlRepository = {
       ip_address: r.ip_address || '127.0.0.1',
       timestamp: String(r.created_at || '').replace('T', ' ').slice(0, 19),
     }));
+  },
+
+  recordAnalyticsEvent(evt: {
+    eventType: string;
+    path?: string;
+    label?: string;
+    searchQuery?: string;
+    productId?: number | null;
+    productName?: string;
+    referrer?: string;
+    sessionId?: string;
+    deviceType?: string;
+    ipHash?: string;
+  }) {
+    db.prepare(
+      `INSERT INTO site_analytics_events (
+        event_type, path, label, search_query, product_id, product_name,
+        referrer, session_id, device_type, ip_hash, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      String(evt.eventType || 'page_view').slice(0, 48),
+      String(evt.path || '/').slice(0, 255),
+      String(evt.label || '').slice(0, 255),
+      String(evt.searchQuery || '').trim().slice(0, 255),
+      evt.productId ? Number(evt.productId) : null,
+      String(evt.productName || '').slice(0, 255),
+      String(evt.referrer || '').slice(0, 512),
+      String(evt.sessionId || '').slice(0, 128),
+      String(evt.deviceType || 'desktop').slice(0, 32),
+      String(evt.ipHash || '').slice(0, 64),
+      new Date().toISOString()
+    );
+  },
+
+  getAnalyticsConfig(): {
+    ga4_measurement_id: string;
+    gsc_verification_code: string;
+    tracking_enabled: boolean;
+  } {
+    const row = db
+      .prepare("SELECT value_json FROM site_settings WHERE key = 'analytics_config'")
+      .get() as { value_json?: string } | undefined;
+    try {
+      const parsed = row?.value_json ? JSON.parse(row.value_json) : {};
+      return {
+        ga4_measurement_id: String(parsed?.ga4_measurement_id || ''),
+        gsc_verification_code: String(parsed?.gsc_verification_code || ''),
+        tracking_enabled: parsed?.tracking_enabled !== false,
+      };
+    } catch {
+      return { ga4_measurement_id: '', gsc_verification_code: '', tracking_enabled: true };
+    }
+  },
+
+  saveAnalyticsConfig(cfg: {
+    ga4_measurement_id?: string;
+    gsc_verification_code?: string;
+    tracking_enabled?: boolean;
+  }) {
+    const clean = {
+      ga4_measurement_id: String(cfg.ga4_measurement_id || '').trim().slice(0, 40),
+      gsc_verification_code: String(cfg.gsc_verification_code || '').trim().slice(0, 120),
+      tracking_enabled: cfg.tracking_enabled !== false,
+      updated_at: new Date().toISOString(),
+    };
+    db.prepare(
+      `INSERT OR REPLACE INTO site_settings (key, value_json, updated_at) VALUES ('analytics_config', ?, ?)`
+    ).run(JSON.stringify(clean), clean.updated_at);
+    return clean;
+  },
+
+  getAnalyticsSummary(days = 30) {
+    const safeDays = Math.min(Math.max(Number(days) || 30, 1), 365);
+    const sinceIso = new Date(Date.now() - safeDays * 86400 * 1000).toISOString();
+
+    const rows = db
+      .prepare(
+        `SELECT id, event_type, path, label, search_query, product_id, product_name, session_id, device_type, created_at
+         FROM site_analytics_events
+         WHERE created_at >= ?
+         ORDER BY id DESC
+         LIMIT 25000`
+      )
+      .all(sinceIso) as any[];
+
+    const sessions = new Set<string>();
+    let pageViews = 0;
+    let clicks = 0;
+    let productViews = 0;
+    let productSearches = 0;
+    let addToCart = 0;
+    let ctaClicks = 0;
+
+    const dailyMap = new Map<string, { views: number; clicks: number; searches: number }>();
+    for (let i = safeDays - 1; i >= 0; i--) {
+      const d = new Date(Date.now() - i * 86400 * 1000).toISOString().slice(0, 10);
+      dailyMap.set(d, { views: 0, clicks: 0, searches: 0 });
+    }
+
+    const pageMap = new Map<string, { path: string; label: string; views: number; clicks: number }>();
+    const searchMap = new Map<string, { query: string; count: number; lastSearched: string }>();
+    const prodMap = new Map<string, { productId: number; productName: string; views: number; cartAdds: number }>();
+    const deviceMap = new Map<string, number>();
+
+    for (const r of rows) {
+      const type = String(r.event_type || '');
+      const day = String(r.created_at || '').slice(0, 10);
+      const dayEntry = dailyMap.get(day);
+      if (r.session_id) sessions.add(String(r.session_id));
+
+      const dev = String(r.device_type || 'desktop').toLowerCase();
+      deviceMap.set(dev, (deviceMap.get(dev) || 0) + 1);
+
+      const pPath = String(r.path || '/');
+      const pLabel = String(r.label || pPath);
+
+      if (type === 'page_view') {
+        pageViews += 1;
+        if (dayEntry) dayEntry.views += 1;
+        const curr = pageMap.get(pPath) || { path: pPath, label: pLabel, views: 0, clicks: 0 };
+        curr.views += 1;
+        if (pLabel && curr.label === pPath) curr.label = pLabel;
+        pageMap.set(pPath, curr);
+      } else if (type === 'page_click') {
+        clicks += 1;
+        if (dayEntry) dayEntry.clicks += 1;
+        const curr = pageMap.get(pPath) || { path: pPath, label: pLabel, views: 0, clicks: 0 };
+        curr.clicks += 1;
+        pageMap.set(pPath, curr);
+      } else if (type === 'cta_click') {
+        ctaClicks += 1;
+        clicks += 1;
+        if (dayEntry) dayEntry.clicks += 1;
+      } else if (type === 'product_search') {
+        productSearches += 1;
+        if (dayEntry) dayEntry.searches += 1;
+        const q = String(r.search_query || '').trim().toLowerCase();
+        if (q) {
+          const curr = searchMap.get(q) || { query: q, count: 0, lastSearched: String(r.created_at || '') };
+          curr.count += 1;
+          if (String(r.created_at || '') > curr.lastSearched) curr.lastSearched = String(r.created_at || '');
+          searchMap.set(q, curr);
+        }
+      } else if (type === 'product_view' || type === 'add_to_cart') {
+        if (type === 'product_view') productViews += 1;
+        else {
+          addToCart += 1;
+          clicks += 1;
+          if (dayEntry) dayEntry.clicks += 1;
+        }
+        const pid = Number(r.product_id || 0);
+        const pname = String(r.product_name || r.label || `Product #${pid}`);
+        const key = `${pid}:${pname}`;
+        const curr = prodMap.get(key) || { productId: pid, productName: pname, views: 0, cartAdds: 0 };
+        if (type === 'product_view') curr.views += 1;
+        else curr.cartAdds += 1;
+        prodMap.set(key, curr);
+      }
+    }
+
+    const totalEvents = rows.length || 1;
+    const devices = Array.from(deviceMap.entries())
+      .map(([device, count]) => ({
+        device,
+        count,
+        percent: Math.round((count / totalEvents) * 100),
+      }))
+      .sort((a, b) => b.count - a.count);
+
+    return {
+      rangeDays: safeDays,
+      totals: {
+        pageViews,
+        uniqueVisitors: sessions.size,
+        clicks,
+        productViews,
+        productSearches,
+        addToCart,
+        ctaClicks,
+      },
+      dailyTrend: Array.from(dailyMap.entries()).map(([date, stats]) => ({ date, ...stats })),
+      topPages: Array.from(pageMap.values())
+        .sort((a, b) => b.views + b.clicks - (a.views + a.clicks))
+        .slice(0, 15),
+      topSearches: Array.from(searchMap.values())
+        .sort((a, b) => b.count - a.count)
+        .slice(0, 20),
+      topProducts: Array.from(prodMap.values())
+        .sort((a, b) => b.views + b.cartAdds * 2 - (a.views + a.cartAdds * 2))
+        .slice(0, 15),
+      devices,
+      recentEvents: rows.slice(0, 40).map((r) => ({
+        id: Number(r.id),
+        eventType: String(r.event_type),
+        path: String(r.path || '/'),
+        label: String(r.label || ''),
+        searchQuery: String(r.search_query || ''),
+        productName: String(r.product_name || ''),
+        deviceType: String(r.device_type || 'desktop'),
+        createdAt: String(r.created_at || ''),
+      })),
+    };
   },
 };

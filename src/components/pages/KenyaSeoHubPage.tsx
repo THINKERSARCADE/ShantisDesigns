@@ -18,6 +18,8 @@ import {
 interface KenyaSeoHubPageProps {
   products: Product[];
   categories: Category[];
+  selectedCountyId?: string | null;
+  onSelectCountyId?: (countyId: string) => void;
   onSelectCategory: (slug: string) => void;
   onSelectProduct: (product: Product) => void;
   onRequestQuote: () => void;
@@ -203,11 +205,26 @@ const KENYA_REGIONAL_HUBS: CountySeoProfile[] = [
 export const KenyaSeoHubPage: React.FC<KenyaSeoHubPageProps> = ({
   products,
   categories,
+  selectedCountyId: externalCountyId = null,
+  onSelectCountyId,
   onSelectCategory,
   onSelectProduct,
   onRequestQuote,
 }) => {
-  const [selectedCountyId, setSelectedCountyId] = useState<string>('all');
+  const [internalCountyId, setInternalCountyId] = useState<string>('all');
+  const selectedCountyId = externalCountyId || internalCountyId;
+
+  const handleCountySelect = (cid: string) => {
+    setInternalCountyId(cid);
+    if (onSelectCountyId) {
+      onSelectCountyId(cid);
+    }
+  };
+
+  const activeCountyObj =
+    selectedCountyId !== 'all'
+      ? KENYA_REGIONAL_HUBS.find((c) => c.id === selectedCountyId) || null
+      : null;
 
   const visibleCounties =
     selectedCountyId === 'all'
@@ -246,17 +263,29 @@ export const KenyaSeoHubPage: React.FC<KenyaSeoHubPageProps> = ({
           </div>
 
           <h1 className="text-3xl sm:text-4xl lg:text-5xl font-black tracking-tight leading-tight">
-            Best Solar Carports, Panels, Lithium Batteries & Borehole Pumps in Kenya — Nairobi, Ruiru, Meru, Mombasa, Kisumu, Nakuru, Isiolo & Machakos
+            {activeCountyObj
+              ? `${activeCountyObj.headline} (${activeCountyObj.name})`
+              : 'Solar Installation Services, Solar Panels, Lithium Batteries & Borehole Pumps Across Kenya'}
           </h1>
 
           <p className="text-xs sm:text-base text-slate-300 max-w-4xl leading-relaxed">
-            Shantis Designs Solar Solutions is Kenya’s premier EPRA Contractor Category CV & Vendor Category V1 supplier and installer of genuine Tier-1 <strong>Horay N-Type & JA Solar Panels</strong>, <strong>Growatt, Must & Deye Hybrid Inverters</strong>, <strong>LithiumValley 5kWh–16kWh (W16-E5) LiFePO4 Batteries</strong>, <strong>EcoFlow Power Backups</strong>, and <strong>Doyin Solar Borehole Pumps</strong>. Explore our regional solar engineering hubs and current Kenyan price guide below.
+            {activeCountyObj ? (
+              activeCountyObj.summary
+            ) : (
+              <>
+                Shantis Designs Solar Solutions is Kenya’s premier EPRA Contractor Category CV &amp; Vendor Category V1 supplier and installer of genuine Tier-1 <strong>Horay N-Type &amp; JA Solar Panels</strong>, <strong>Growatt, Must &amp; Deye Hybrid Inverters</strong>, <strong>LithiumValley 5kWh–16kWh (W16-E5) LiFePO4 Batteries</strong>, <strong>EcoFlow Power Backups</strong>, and <strong>Doyin Solar Borehole Pumps</strong>. Explore our regional solar engineering hubs and current Kenyan price guide below.
+              </>
+            )}
           </p>
 
           {/* County Selector Bar */}
           <div className="pt-2 flex flex-wrap items-center gap-2">
-            <button
-              onClick={() => setSelectedCountyId('all')}
+            <a
+              href="/solar-installation-kenya/"
+              onClick={(e) => {
+                e.preventDefault();
+                handleCountySelect('all');
+              }}
               className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition-all cursor-pointer ${
                 selectedCountyId === 'all'
                   ? 'bg-[#F58220] text-white shadow-md'
@@ -264,11 +293,15 @@ export const KenyaSeoHubPage: React.FC<KenyaSeoHubPageProps> = ({
               }`}
             >
               All Kenya Regions (47 Counties)
-            </button>
+            </a>
             {KENYA_REGIONAL_HUBS.map(county => (
-              <button
+              <a
                 key={county.id}
-                onClick={() => setSelectedCountyId(county.id)}
+                href={`/solar-installation-${county.id}/`}
+                onClick={(e) => {
+                  e.preventDefault();
+                  handleCountySelect(county.id);
+                }}
                 className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
                   selectedCountyId === county.id
                     ? 'bg-[#238B3D] text-white shadow-md'
@@ -277,7 +310,7 @@ export const KenyaSeoHubPage: React.FC<KenyaSeoHubPageProps> = ({
               >
                 <MapPin className="w-3.5 h-3.5 text-amber-400" />
                 <span>{county.name.split(' ')[0]}</span>
-              </button>
+              </a>
             ))}
           </div>
         </header>

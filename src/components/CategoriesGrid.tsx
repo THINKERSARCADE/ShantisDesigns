@@ -23,43 +23,43 @@ export const CategoriesGrid: React.FC<CategoriesGridProps> = ({
       id: 54,
       slug: 'solar-power-backup',
       title: 'Solar Power backup',
-      image: 'https://shantisdesigns.co.ke/wp-content/uploads/2025/12/WhatsApp-Image-2026-01-06-at-20.46.50.jpeg',
-      permalink: 'https://shantisdesigns.co.ke/product-category/solar-power-backup/'
+      image: '/wp-content/uploads/2025/12/WhatsApp-Image-2026-01-06-at-20.46.50.jpeg',
+      permalink: '/product-category/solar-power-backup/'
     },
     {
       id: 34,
       slug: 'solar-panels',
       title: 'Solar Panels',
-      image: 'https://shantisdesigns.co.ke/wp-content/uploads/2025/12/JA-Solar-565W-Bifacial-Solar-Panel-JAM72D40-565-MB.webp',
-      permalink: 'https://shantisdesigns.co.ke/product-category/solar-panels/'
+      image: '/wp-content/uploads/2025/12/JA-Solar-565W-Bifacial-Solar-Panel-JAM72D40-565-MB.webp',
+      permalink: '/product-category/solar-panels/'
     },
     {
       id: 81,
       slug: 'solar-lights',
       title: 'SOLAR LIGHTS',
-      image: 'https://shantisdesigns.co.ke/wp-content/uploads/2025/12/22.jpg',
-      permalink: 'https://shantisdesigns.co.ke/product-category/solar-lights/'
+      image: '/wp-content/uploads/2025/12/22.jpg',
+      permalink: '/product-category/solar-lights/'
     },
     {
       id: 71,
       slug: 'must-inverter',
       title: 'Must inverter',
-      image: 'https://shantisdesigns.co.ke/wp-content/uploads/2025/12/PV36PRO-4-6-01-1.jpg',
-      permalink: 'https://shantisdesigns.co.ke/product-category/solar-inverters/must-inverter/'
+      image: '/wp-content/uploads/2025/12/PV36PRO-4-6-01-1.jpg',
+      permalink: '/product-category/solar-inverters/must-inverter/'
     },
     {
       id: 168,
       slug: 'lithium-valley',
       title: 'Lithium Valley',
-      image: 'https://shantisdesigns.co.ke/wp-content/uploads/2026/08/WhatsApp-Image-2026-08-18-at-18.33.16.jpeg',
-      permalink: 'https://shantisdesigns.co.ke/product-category/solar-batteries/wall-mounted-lithium-batteries/'
+      image: '/wp-content/uploads/2026/08/WhatsApp-Image-2026-08-18-at-18.33.16.jpeg',
+      permalink: '/product-category/solar-batteries/wall-mounted-lithium-batteries/'
     },
     {
       id: 41,
       slug: 'solar-batteries',
       title: 'Solar Batteries',
-      image: 'https://shantisdesigns.co.ke/wp-content/uploads/2025/12/Eastman-200Ah-Gel-Battery-12v-Maintenance-Free.jpg',
-      permalink: 'https://shantisdesigns.co.ke/product-category/solar-batteries/'
+      image: '/wp-content/uploads/2025/12/Eastman-200Ah-Gel-Battery-12v-Maintenance-Free.jpg',
+      permalink: '/product-category/solar-batteries/'
     }
   ];
 
@@ -71,8 +71,8 @@ export const CategoriesGrid: React.FC<CategoriesGridProps> = ({
       id: c.id,
       slug: c.slug,
       title: c.name,
-      image: c.image_url || c.imageUrl || 'https://shantisdesigns.co.ke/wp-content/uploads/2025/12/JA-Solar-565W-Bifacial-Solar-Panel-JAM72D40-565-MB.webp',
-      permalink: `https://shantisdesigns.co.ke/product-category/${c.slug}/`
+      image: c.image_url || c.imageUrl || '/wp-content/uploads/2025/12/JA-Solar-565W-Bifacial-Solar-Panel-JAM72D40-565-MB.webp',
+      permalink: `/product-category/${c.slug}/`
     }));
 
   const allDisplayCategories = [...primaryCategoryCards, ...extraCategories];

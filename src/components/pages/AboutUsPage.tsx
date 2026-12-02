@@ -21,31 +21,31 @@ export const AboutUsPage: React.FC<AboutUsPageProps> = ({ data, onOpenQuote }) =
   // Real gallery images extracted from https://shantisdesigns.co.ke/about/ and editable in Admin Dashboard
   const defaultAboutGalleryImages = [
     {
-      url: 'https://shantisdesigns.co.ke/wp-content/uploads/2026/01/WhatsApp-Image-2026-01-20-at-08.33.51.jpeg',
+      url: '/wp-content/uploads/2026/01/WhatsApp-Image-2026-01-20-at-08.33.51.jpeg',
       caption: 'Shantis Solar Field Engineering & Rooftop Array Commissioning'
     },
     {
-      url: 'https://shantisdesigns.co.ke/wp-content/uploads/2026/01/WhatsApp-Image-2026-01-18-at-22.01.38.jpeg',
+      url: '/wp-content/uploads/2026/01/WhatsApp-Image-2026-01-18-at-22.01.38.jpeg',
       caption: 'Hybrid Inverter & Lithium Battery Storage Bank Installation'
     },
     {
-      url: 'https://shantisdesigns.co.ke/wp-content/uploads/2026/01/WhatsApp-Image-2026-01-20-at-08.33.46.jpeg',
+      url: '/wp-content/uploads/2026/01/WhatsApp-Image-2026-01-20-at-08.33.46.jpeg',
       caption: 'Commercial & Institutional Solar PV Mounting Structure'
     },
     {
-      url: 'https://shantisdesigns.co.ke/wp-content/uploads/2026/01/WhatsApp-Image-2026-01-20-at-08.33.48.jpeg',
+      url: '/wp-content/uploads/2026/01/WhatsApp-Image-2026-01-20-at-08.33.48.jpeg',
       caption: 'Tier-1 Monocrystalline Solar Panel Array Inspection'
     },
     {
-      url: 'https://shantisdesigns.co.ke/wp-content/uploads/2026/01/WhatsApp-Image-2026-01-20-at-08.33.48-1.jpeg',
+      url: '/wp-content/uploads/2026/01/WhatsApp-Image-2026-01-20-at-08.33.48-1.jpeg',
       caption: 'High-Efficiency Solar Water Heating & Borehole Pumping Systems'
     },
     {
-      url: 'https://shantisdesigns.co.ke/wp-content/uploads/2026/01/WhatsApp-Image-2026-01-20-at-08.33.50.jpeg',
+      url: '/wp-content/uploads/2026/01/WhatsApp-Image-2026-01-20-at-08.33.50.jpeg',
       caption: 'Clean Distribution Board & Protection Switchgear Wiring'
     },
     {
-      url: 'https://shantisdesigns.co.ke/wp-content/uploads/2026/01/WhatsApp-Image-2026-01-20-at-08.33.53.jpeg',
+      url: '/wp-content/uploads/2026/01/WhatsApp-Image-2026-01-20-at-08.33.53.jpeg',
       caption: 'Shantis Solar Solutions — Empowering Homes & Businesses Across Kenya'
     }
   ];

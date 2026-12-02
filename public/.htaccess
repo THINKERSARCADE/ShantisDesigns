@@ -1,14 +1,23 @@
 # Apache .htaccess for Shantis Designs Solar Solutions
-# Enforces HTTPS, SPA Routing, Strict Security Headers & Caching
+# Enforces Security File Protection, HTTPS, SPA Routing, Headers & Caching
+
+# 0. Block direct public HTTP access to server config, database dumps, and environment secrets
+<FilesMatch "(^\.env|\.sql$|\.cjs$|\.ts$|^app\.js$|^package(-lock)?\.json$|\.sqlite)">
+    Require all denied
+</FilesMatch>
 
 # 1. Enable Rewrite Engine
 <IfModule mod_rewrite.c>
     RewriteEngine On
     RewriteBase /
 
-    # Force HTTPS
-    RewriteCond %{HTTPS} off
-    RewriteRule ^(.*)$ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+    # Block direct browsing of backend folders
+    RewriteRule ^(database|src|data|node_modules)/ - [F,L]
+
+    # Force Canonical Non-WWW HTTPS in a single 301 hop
+    RewriteCond %{HTTPS} off [OR]
+    RewriteCond %{HTTP_HOST} ^www\. [NC]
+    RewriteRule ^(.*)$ https://shantisdesigns.co.ke%{REQUEST_URI} [L,R=301]
 
     # Don't rewrite real files or directories
     RewriteCond %{REQUEST_FILENAME} !-f

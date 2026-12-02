@@ -25,7 +25,7 @@ export const Hero: React.FC<HeroProps> = ({
       subheadline: 'Find The Best — Get 10% off when buying online.',
       cta: 'Shop Now',
       categorySlug: 'solar-batteries',
-      image: 'https://shantisdesigns.co.ke/wp-content/uploads/2026/01/WhatsApp-Image-2025-12-06-at-09.23.15-1-1-e1768565494726.png'
+      image: '/wp-content/uploads/2026/01/WhatsApp-Image-2025-12-06-at-09.23.15-1-1-e1768565494726.png'
     },
     {
       kicker: 'Weekend Promotions',
@@ -33,7 +33,7 @@ export const Hero: React.FC<HeroProps> = ({
       subheadline: 'Three-Phase 12KVA 48V High-Efficiency Hybrid Inverter — Get 10% off when buying online.',
       cta: 'Shop Now',
       categorySlug: 'must-inverter',
-      image: 'https://shantisdesigns.co.ke/wp-content/uploads/2026/01/230V-PH1100-EUThree-Phase.new_.02.png'
+      image: '/wp-content/uploads/2026/01/230V-PH1100-EUThree-Phase.new_.02.png'
     },
     {
       kicker: 'Weekend Promotions',
@@ -41,7 +41,7 @@ export const Hero: React.FC<HeroProps> = ({
       subheadline: 'All-In-One Pure Sine Wave MPPT Solar Inverter — Get 10% off when buying online.',
       cta: 'Shop Now',
       categorySlug: 'must-inverter',
-      image: 'https://shantisdesigns.co.ke/wp-content/uploads/2026/01/PV36PRO-4-6-01-1-1.png'
+      image: '/wp-content/uploads/2026/01/PV36PRO-4-6-01-1-1.png'
     }
   ];
 
@@ -63,7 +63,10 @@ export const Hero: React.FC<HeroProps> = ({
   return (
     <section className="bg-[#f4f6f8] py-4 sm:py-6">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        
+        <h1 className="sr-only">
+          Shantis Designs Solar Solutions — Solar Panels, Hybrid Inverters, Lithium Batteries &amp; Borehole Pumps in Kenya
+        </h1>
+
         {/* Authentic 3-Column / 5-Card Promotional Hero Grid from shantisdesigns.co.ke */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
           
@@ -96,8 +99,10 @@ export const Hero: React.FC<HeroProps> = ({
               </div>
               <div className="w-20 h-20 xl:w-28 xl:h-28 shrink-0 flex items-center justify-center relative z-10">
                 <img
-                  src="https://shantisdesigns.co.ke/wp-content/uploads/2025/12/4SD10-Submersible-Deep-Well-Borehole-Pump-50Hz-450x450.avif"
-                  alt="Doyin Water Pumps"
+                  src="/wp-content/uploads/2025/12/4SD10-Submersible-Deep-Well-Borehole-Pump-50Hz-450x450.avif"
+                  alt="Doyin Submersible Solar Borehole Water Pumps in Kenya"
+                  width={112}
+                  height={112}
                   className="max-h-full max-w-full object-contain group-hover:scale-105 transition-transform drop-shadow-md"
                 />
               </div>
@@ -130,8 +135,10 @@ export const Hero: React.FC<HeroProps> = ({
               </div>
               <div className="w-20 h-20 xl:w-28 xl:h-28 shrink-0 flex items-center justify-center relative z-10">
                 <img
-                  src="https://shantisdesigns.co.ke/wp-content/uploads/2026/11/Horay-N-Type-Solar-Panels-1.png"
-                  alt="Shantis Designs Solar Panels"
+                  src="/wp-content/uploads/2026/11/Horay-N-Type-Solar-Panels-1.png"
+                  alt="Horay N-Type Monocrystalline Solar Panels in Kenya"
+                  width={112}
+                  height={112}
                   className="max-h-full max-w-full object-contain group-hover:scale-105 transition-transform drop-shadow-md"
                 />
               </div>
@@ -176,7 +183,11 @@ export const Hero: React.FC<HeroProps> = ({
               <div className="sm:col-span-5 flex items-center justify-center h-52 sm:h-64">
                 <img
                   src={centerSlides[activeSlide].image}
-                  alt={centerSlides[activeSlide].headline}
+                  alt={`${centerSlides[activeSlide].headline} — Shantis Designs Solar Kenya`}
+                  width={320}
+                  height={256}
+                  fetchPriority="high"
+                  loading="eager"
                   className="max-h-full max-w-full object-contain drop-shadow-2xl transition-all duration-500"
                 />
               </div>
@@ -246,7 +257,7 @@ export const Hero: React.FC<HeroProps> = ({
               </div>
               <div className="w-20 h-20 xl:w-28 xl:h-28 shrink-0 flex items-center justify-center relative z-10">
                 <img
-                  src="https://shantisdesigns.co.ke/wp-content/uploads/2026/08/WhatsApp-Image-2026-08-18-at-18.33.16.jpeg"
+                  src="/wp-content/uploads/2026/08/WhatsApp-Image-2026-08-18-at-18.33.16.jpeg"
                   alt="Lithium Valley"
                   className="max-h-full max-w-full object-contain group-hover:scale-105 transition-transform rounded-lg"
                 />
@@ -279,7 +290,7 @@ export const Hero: React.FC<HeroProps> = ({
               </div>
               <div className="w-20 h-20 xl:w-28 xl:h-28 shrink-0 flex items-center justify-center relative z-10">
                 <img
-                  src="https://shantisdesigns.co.ke/wp-content/uploads/2026/01/WhatsApp-Image-2026-01-06-at-20.46.50.jpeg"
+                  src="/wp-content/uploads/2026/01/WhatsApp-Image-2026-01-06-at-20.46.50.jpeg"
                   alt="EcoFlow Power Backup"
                   className="max-h-full max-w-full object-contain group-hover:scale-105 transition-transform rounded-lg"
                 />

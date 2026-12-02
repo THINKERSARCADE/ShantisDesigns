@@ -77,26 +77,10 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({
   // Always keep the latest projects on top (highest database ID first)
   const sortedProjects = [...projects].sort((a, b) => Number(b.id) - Number(a.id));
 
-  // Featured case studies prioritizing newly added featured installs + flagship Ruiru Hybrid & Embakasi deliveries
-  const newestCustomFeatured = sortedProjects.filter(
-    p => p.featured && Number(p.id) > 16
-  );
-  const featuredSlugs = [
-    'ruiru-carport-hybrid-solar-installation',
-    'embakasi-baraka-estate-solar-installation',
-    'tatu-city-solar-installation',
-  ];
-  const preferredFeatured = featuredSlugs
-    .map(slug => sortedProjects.find(p => p.slug === slug))
-    .filter((p): p is Project => Boolean(p));
-  const remainingFeatured = sortedProjects.filter(
-    p => p.featured && Number(p.id) <= 16 && !featuredSlugs.includes(p.slug)
-  );
-  const featuredProjects = [
-    ...newestCustomFeatured,
-    ...preferredFeatured,
-    ...remainingFeatured,
-  ].slice(0, 3);
+  // Featured case studies driven directly by the Admin "Featured Case Study" flag (newest first)
+  const explicitlyFeatured = sortedProjects.filter(p => Boolean(p.featured));
+  const featuredProjects =
+    explicitlyFeatured.length > 0 ? explicitlyFeatured : sortedProjects.slice(0, 3);
 
   // Filter categories
   const filterTabs = [
@@ -115,7 +99,11 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({
           p =>
             p.category_name?.toLowerCase() === selectedFilter.toLowerCase() ||
             (selectedFilter === 'Solar Installation' && p.category === 'residential') ||
-            (selectedFilter === 'Solar Water Heating' && p.category === 'water_heating') ||
+            (selectedFilter === 'Solar Water Heating' &&
+              (p.category === 'water_heating' ||
+                `${p.title} ${p.panels_count || ''} ${p.system_size || ''}`
+                  .toLowerCase()
+                  .includes('water heat'))) ||
             (selectedFilter === 'Water Installation' && p.category === 'agricultural')
         );
 

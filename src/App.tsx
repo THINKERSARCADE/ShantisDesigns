@@ -13,6 +13,7 @@ import {
   HomepageConfig,
 } from './types';
 import { StorageService } from './services/storage';
+import { AnalyticsService } from './services/analytics';
 import { MapPin, ArrowRight, ShieldCheck, ServerCrash, RefreshCw } from 'lucide-react';
 
 // Components
@@ -52,7 +53,9 @@ import { LegalPage } from './components/pages/LegalPage';
 export default function App() {
   // Navigation Page State
   const [currentPage, setCurrentPage] = useState<NavPage>('home');
+  const [isDbConnecting, setIsDbConnecting] = useState<boolean>(true);
   const [backendOffline, setBackendOffline] = useState<boolean>(false);
+  const [dbConnectionError, setDbConnectionError] = useState<string>('');
 
   // Application Data States (Populated from Node.js SQLite Server)
   const [products, setProducts] = useState<Product[]>(() => StorageService.getProducts());
@@ -94,6 +97,7 @@ export default function App() {
   const [selectedCategorySlug, setSelectedCategorySlug] = useState<string | null>(null);
   const [selectedProjectSlug, setSelectedProjectSlug] = useState<string | null>(null);
   const [selectedArticleSlug, setSelectedArticleSlug] = useState<string | null>(null);
+  const [selectedCountyId, setSelectedCountyId] = useState<string>('all');
   // Dedicated Individual Product Page state (/product/[slug]/)
   const [activeProductPage, setActiveProductPage] = useState<Product | null>(null);
   // Quick-View Modal Product state
@@ -167,6 +171,13 @@ export default function App() {
       return;
     }
     if (cleanPath === '/solar-installation-kenya' || cleanPath === '/kenya-solar-hubs') {
+      setSelectedCountyId('all');
+      setCurrentPage('kenya-seo');
+      return;
+    }
+    if (cleanPath.startsWith('/solar-installation-')) {
+      const countySlug = cleanPath.replace('/solar-installation-', '').split('/')[0].toLowerCase();
+      setSelectedCountyId(countySlug || 'all');
       setCurrentPage('kenya-seo');
       return;
     }
@@ -180,11 +191,12 @@ export default function App() {
     }
   }, []);
 
-  // Load persistent application state from Node.js SQLite server (no client fallback demo data)
+  // Load persistent application state strictly from the live Node.js + SQL Database server
   const reloadData = useCallback(async () => {
     try {
       const sqlData = await StorageService.bootstrapFromSql();
       setBackendOffline(false);
+      setDbConnectionError('');
       setProducts(sqlData.products);
       setCategories(sqlData.categories);
       setOrders(sqlData.orders);
@@ -198,13 +210,17 @@ export default function App() {
         setHomepageConfig(sqlData.homepageConfig);
       }
       syncFromLocation(window.location.pathname, sqlData.products);
-    } catch {
+    } catch (err: any) {
       setBackendOffline(true);
+      setDbConnectionError(err?.message || 'Cannot verify active SQL database and server connection.');
+    } finally {
+      setIsDbConnecting(false);
     }
   }, [syncFromLocation]);
 
   useEffect(() => {
     reloadData();
+    void AnalyticsService.init();
 
     const onPopState = () => {
       syncFromLocation(window.location.pathname, StorageService.getProducts());
@@ -212,6 +228,32 @@ export default function App() {
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, [reloadData, syncFromLocation]);
+
+  // Automatic Page View Tracking (Site Kit)
+  useEffect(() => {
+    const pageLabels: Record<NavPage, string> = {
+      home: 'Home Page',
+      shop: selectedCategorySlug ? `Category: ${selectedCategorySlug}` : 'Solar Equipment Shop',
+      product: activeProductPage ? `Product: ${activeProductPage.name}` : 'Product Detail',
+      projects: selectedProjectSlug ? `Project: ${selectedProjectSlug}` : 'Installed Projects Portfolio',
+      insights: selectedArticleSlug ? `Blog: ${selectedArticleSlug}` : 'Solar Insights & Blog',
+      about: 'About Shantis Designs Solar',
+      contact: 'Contact & Store Locations',
+      'order-tracking': 'Order Tracking',
+      'kenya-seo': 'Solar Installation Kenya Hub',
+      terms: 'Terms & Conditions',
+      privacy: 'Privacy Policy',
+    };
+    const path = window.location.pathname || '/';
+    AnalyticsService.trackPageView(path, pageLabels[currentPage] || currentPage);
+  }, [currentPage, selectedCategorySlug, activeProductPage, selectedProjectSlug, selectedArticleSlug]);
+
+  // Track Quick-View Product Impressions
+  useEffect(() => {
+    if (quickViewProduct) {
+      AnalyticsService.trackProductView(quickViewProduct);
+    }
+  }, [quickViewProduct]);
 
   // Helper to push clean WooCommerce URLs to history
   const pushUrl = (url: string) => {
@@ -253,6 +295,31 @@ export default function App() {
     } else if (page === 'privacy') {
       pushUrl('/privacy-policy/');
     }
+    const destPath =
+      page === 'home'
+        ? '/'
+        : page === 'shop'
+        ? selectedCategorySlug
+          ? `/product-category/${selectedCategorySlug}/`
+          : '/shop/'
+        : page === 'projects'
+        ? '/projects/'
+        : page === 'about'
+        ? '/about/'
+        : page === 'contact'
+        ? '/contact-2/'
+        : page === 'order-tracking'
+        ? '/order-tracking/'
+        : page === 'insights'
+        ? '/blog/'
+        : page === 'kenya-seo'
+        ? '/solar-installation-kenya/'
+        : page === 'terms'
+        ? '/terms-and-conditions/'
+        : page === 'privacy'
+        ? '/privacy-policy/'
+        : '/';
+    AnalyticsService.trackPageClick(`Nav: ${page}`, destPath);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -260,7 +327,9 @@ export default function App() {
   const handleOpenCategoryArchive = (slug: string | null) => {
     setSelectedCategorySlug(slug);
     setCurrentPage('shop');
-    pushUrl(slug ? `/product-category/${slug}/` : '/shop/');
+    const targetUrl = slug ? `/product-category/${slug}/` : '/shop/';
+    pushUrl(targetUrl);
+    AnalyticsService.trackPageClick(slug ? `Category: ${slug}` : 'Shop All Products', targetUrl);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -270,6 +339,7 @@ export default function App() {
     setQuickViewProduct(null);
     setCurrentPage('product');
     pushUrl(`/product/${product.slug}/`);
+    AnalyticsService.trackProductView(product);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -326,6 +396,7 @@ export default function App() {
       }
       return [...prev, { product, quantity }];
     });
+    AnalyticsService.trackAddToCart(product);
     setIsCartOpen(true);
   };
 
@@ -354,13 +425,32 @@ export default function App() {
   const handleOpenQuoteForProduct = (product: Product) => {
     setQuoteProduct(product);
     setIsQuoteOpen(true);
+    AnalyticsService.trackCtaClick(`Request Quote: ${product.name}`);
   };
 
   const totalCartCount = cart.reduce((sum, item) => sum + item.quantity, 0);
   const wishlistProducts = products.filter(p => wishlistIds.includes(p.id));
   const comparisonProducts = products.filter(p => comparisonIds.includes(p.id));
 
-  // STRICT NODE.JS + SQLITE LIVE MODE GATE (No Fallback Demo Data if Node.js Server is Stopped)
+  // STRICT DATABASE & SERVER LIVE GATE (Website loads ONLY when Node.js Server + SQL Database are connected)
+  if (isDbConnecting) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-slate-900 border border-slate-800 rounded-3xl p-8 text-center space-y-4 shadow-2xl">
+          <div className="w-14 h-14 rounded-2xl bg-[#F58220]/15 border border-[#F58220]/40 text-[#F58220] flex items-center justify-center mx-auto">
+            <RefreshCw className="w-7 h-7 animate-spin" />
+          </div>
+          <h1 className="text-xl font-black text-white">
+            Connecting to Server &amp; Database...
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-400">
+            Verifying live SQL database connection before loading Shantis Designs Solar Solutions.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   if (backendOffline) {
     return (
       <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-6">
@@ -369,17 +459,25 @@ export default function App() {
             <ServerCrash className="w-8 h-8" />
           </div>
           <h1 className="text-2xl font-black text-white">
-            Node.js + SQLite Database Server Required
+            Database &amp; Server Connection Required
           </h1>
           <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-            Shantis Designs Solar Solutions runs in strict live SQL mode with zero client-side fallback demo data. Please ensure the Node.js Express + SQLite server (<code className="text-amber-400">tsx server.ts</code>) is running on port 3000.
+            Shantis Designs Solar Solutions only loads when the Node.js server and SQL database are actively connected. Offline fallback mode is disabled.
           </p>
+          {dbConnectionError && (
+            <div className="bg-slate-950 border border-red-500/30 rounded-xl px-4 py-3 text-left text-xs text-red-300 font-mono break-words">
+              {dbConnectionError}
+            </div>
+          )}
           <button
-            onClick={reloadData}
+            onClick={() => {
+              setIsDbConnecting(true);
+              reloadData();
+            }}
             className="inline-flex items-center gap-2 bg-[#F58220] hover:bg-[#e07214] text-white font-black text-xs sm:text-sm px-6 py-3 rounded-xl cursor-pointer transition-colors"
           >
             <RefreshCw className="w-4 h-4" />
-            <span>Reconnect to SQL Database</span>
+            <span>Reconnect to Database</span>
           </button>
         </div>
       </div>
@@ -407,6 +505,7 @@ export default function App() {
             : null
         }
         selectedCategorySlug={selectedCategorySlug}
+        selectedCountyId={selectedCountyId}
       />
 
       {/* Main Global Header with Navigation */}
@@ -519,37 +618,126 @@ export default function App() {
                       Whether you are building a hybrid home backup system in <strong>Nairobi</strong>, solarizing a deep borehole in <strong>Meru, Machakos, or Isiolo</strong>, cutting coastal AC power tariffs in <strong>Mombasa</strong>, or installing off-grid lithium storage in <strong>Kisumu and Nakuru</strong>, Shantis Designs delivers genuine Tier-1 solar hardware to all 47 counties.
                     </p>
                   </div>
-                  <button
-                    onClick={() => handleNavigatePage('kenya-seo')}
+                  <a
+                    href="/solar-installation-kenya/"
+                    onClick={e => {
+                      e.preventDefault();
+                      setSelectedCountyId('all');
+                      handleNavigatePage('kenya-seo');
+                    }}
                     className="inline-flex items-center gap-2 bg-[#F58220] hover:bg-[#e07214] text-white text-xs sm:text-sm font-black px-5 py-3 rounded-xl shadow-sm transition-colors cursor-pointer shrink-0"
                   >
                     <span>Explore All County Solar Guides</span>
                     <ArrowRight className="w-4 h-4" />
-                  </button>
+                  </a>
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
                   {[
-                    { city: 'Nairobi', desc: 'Same-Day Dispatch & EPC' },
-                    { city: 'Meru', desc: 'Borehole Pumps & Home Kits' },
-                    { city: 'Mombasa', desc: 'Coastal AC Hybrid Solar' },
-                    { city: 'Kisumu', desc: 'Lake Basin Backup Systems' },
-                    { city: 'Nakuru', desc: 'Off-Grid & Water Heating' },
-                    { city: 'Isiolo', desc: 'Deep-Well ASAL Solar Pumps' },
-                    { city: 'Machakos', desc: 'Irrigation & Villa Backup' },
+                    { id: 'nairobi', city: 'Nairobi', desc: 'Same-Day Dispatch & EPC' },
+                    { id: 'meru', city: 'Meru', desc: 'Borehole Pumps & Home Kits' },
+                    { id: 'mombasa', city: 'Mombasa', desc: 'Coastal AC Hybrid Solar' },
+                    { id: 'kisumu', city: 'Kisumu', desc: 'Lake Basin Backup Systems' },
+                    { id: 'nakuru', city: 'Nakuru', desc: 'Off-Grid & Water Heating' },
+                    { id: 'isiolo', city: 'Isiolo', desc: 'Deep-Well ASAL Solar Pumps' },
+                    { id: 'machakos', city: 'Machakos', desc: 'Irrigation & Villa Backup' },
                   ].map(hub => (
-                    <button
-                      key={hub.city}
-                      onClick={() => handleNavigatePage('kenya-seo')}
-                      className="bg-slate-50 hover:bg-emerald-50/70 border border-slate-200 hover:border-[#238B3D] p-3.5 rounded-2xl text-left transition-all cursor-pointer group"
+                    <a
+                      key={hub.id}
+                      href={`/solar-installation-${hub.id}/`}
+                      onClick={e => {
+                        e.preventDefault();
+                        setSelectedCountyId(hub.id);
+                        setCurrentPage('kenya-seo');
+                        pushUrl(`/solar-installation-${hub.id}/`);
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                      }}
+                      className="bg-slate-50 hover:bg-emerald-50/70 border border-slate-200 hover:border-[#238B3D] p-3.5 rounded-2xl text-left transition-all cursor-pointer group block"
                     >
                       <div className="flex items-center gap-1.5 text-xs font-black text-slate-900 group-hover:text-[#238B3D]">
                         <MapPin className="w-3.5 h-3.5 text-[#F58220] shrink-0" />
                         <span>Solar in {hub.city}</span>
                       </div>
                       <p className="text-[11px] text-slate-500 mt-1">{hub.desc}</p>
-                    </button>
+                    </a>
                   ))}
+                </div>
+
+                {/* Featured Projects & Blog Internal Links Row */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-4 border-t border-slate-100">
+                  <div className="bg-slate-50 rounded-2xl p-4 border border-slate-200/80">
+                    <div className="flex items-center justify-between mb-2">
+                      <h3 className="text-xs font-black uppercase tracking-wider text-slate-900">
+                        Featured Solar Case Studies in Kenya
+                      </h3>
+                      <a
+                        href="/projects/"
+                        onClick={e => {
+                          e.preventDefault();
+                          handleNavigatePage('projects');
+                        }}
+                        className="text-xs font-bold text-[#238B3D] hover:text-[#F58220]"
+                      >
+                        View All Projects →
+                      </a>
+                    </div>
+                    <ul className="space-y-1.5 text-xs text-slate-700">
+                      {projects.slice(0, 5).map(pr => (
+                        <li key={pr.id}>
+                          <a
+                            href={`/portfolio/${pr.slug}/`}
+                            onClick={e => {
+                              e.preventDefault();
+                              setSelectedProjectSlug(pr.slug);
+                              setCurrentPage('projects');
+                              pushUrl(`/portfolio/${pr.slug}/`);
+                              window.scrollTo({ top: 0, behavior: 'smooth' });
+                            }}
+                            className="hover:text-[#F58220] font-semibold"
+                          >
+                            {pr.title} ({pr.location} • {pr.system_size})
+                          </a>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  <div className="bg-slate-50 rounded-2xl p-4 border border-slate-200/80">
+                    <div className="flex items-center justify-between mb-2">
+                      <h3 className="text-xs font-black uppercase tracking-wider text-slate-900">
+                        Kenya Solar Sizing &amp; Engineering Guides
+                      </h3>
+                      <a
+                        href="/blog/"
+                        onClick={e => {
+                          e.preventDefault();
+                          handleNavigatePage('insights');
+                        }}
+                        className="text-xs font-bold text-[#238B3D] hover:text-[#F58220]"
+                      >
+                        Read All Guides →
+                      </a>
+                    </div>
+                    <ul className="space-y-1.5 text-xs text-slate-700">
+                      {articles.slice(0, 5).map(art => (
+                        <li key={art.id}>
+                          <a
+                            href={`/blog/${art.slug}/`}
+                            onClick={e => {
+                              e.preventDefault();
+                              setSelectedArticleSlug(art.slug);
+                              setCurrentPage('insights');
+                              pushUrl(`/blog/${art.slug}/`);
+                              window.scrollTo({ top: 0, behavior: 'smooth' });
+                            }}
+                            className="hover:text-[#F58220] font-semibold"
+                          >
+                            {art.title}
+                          </a>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
                 </div>
               </div>
             </section>
@@ -659,6 +847,11 @@ export default function App() {
           <KenyaSeoHubPage
             products={products}
             categories={categories}
+            selectedCountyId={selectedCountyId}
+            onSelectCountyId={cid => {
+              setSelectedCountyId(cid);
+              pushUrl(cid === 'all' ? '/solar-installation-kenya/' : `/solar-installation-${cid}/`);
+            }}
             onSelectCategory={slug => handleOpenCategoryArchive(slug)}
             onSelectProduct={handleOpenProductPage}
             onRequestQuote={() => {

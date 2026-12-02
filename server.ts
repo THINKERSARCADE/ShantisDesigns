@@ -5,49 +5,125 @@ import fs from 'fs';
 import * as dotenv from 'dotenv';
 import { db, initializeDatabase, SqlRepository } from './src/db/sqlite';
 import {
-  ensurePostgresInitialized,
-  isPostgresConfigured,
-  isPostgresReady,
-  PgRepository,
-} from './src/db/postgres';
+  ensureMysqlInitialized,
+  getLastMysqlError,
+  getMysqlDatabaseName,
+  isMysqlConfigured,
+  isMysqlReady,
+  MysqlRepository,
+} from './src/db/mysql';
 import {
   buildOtpAuthUri,
   generateBase32Secret,
   verifyGoogleTotp,
 } from './src/db/security';
+import {
+  injectSeoIntoHtmlTemplate,
+  resolveSeoRoute,
+  SeoDataset,
+} from './src/seo/serverSeo';
 
 dotenv.config();
 
-// Initialize local SQLite database (always ready for media BLOB caching & local fallback)
-initializeDatabase();
+const isStrictMysqlMode =
+  process.env.NODE_ENV === 'production' ||
+  process.env.CPANEL_ENV === 'production' ||
+  process.env.REQUIRE_MYSQL === 'true';
 
-// Initialize PostgreSQL pool & schema when PG* / SQL_* environment variables are configured
-const postgresInitPromise: Promise<boolean> = isPostgresConfigured()
-  ? ensurePostgresInitialized().catch(() => false)
-  : Promise.resolve(false);
+// Initialize MySQL / phpMyAdmin pool & schema first; NEVER silently fall back to SQLite in production
+let sqliteFallbackInitialized = false;
+function ensureSqliteFallbackReady() {
+  if (!sqliteFallbackInitialized) {
+    initializeDatabase();
+    sqliteFallbackInitialized = true;
+  }
+}
+
+const dbInitPromise: Promise<boolean> = (async () => {
+  if (isMysqlConfigured()) {
+    const ok = await ensureMysqlInitialized().catch(() => false);
+    if (ok) return true;
+  }
+  if (isStrictMysqlMode) {
+    console.error(
+      `[MySQL STRICT MODE] phpMyAdmin MySQL (${getMysqlDatabaseName()}) is NOT connected: ${
+        getLastMysqlError() || 'DB_USER / DB_NAME / DB_PASSWORD missing'
+      }. SQLite fallback is disabled in production so all data strictly uses phpMyAdmin.`
+    );
+    return false;
+  }
+  ensureSqliteFallbackReady();
+  return false;
+})();
 
 const app = express();
+app.disable('x-powered-by');
 
 const SHANTIS_GBP_URL = 'https://g.page/r/CVAYv1cTmiLaEAE/review';
 const SHANTIS_MAPS_URL =
   'https://www.google.com/maps/place/Shantis+Designs+Solar+Solutions/@-1.2842386,36.8253148,17z/data=!4m8!3m7!1s0x182f115049f1603f:0xda229a1357bf1850!8m2!3d-1.2842386!4d36.8278897!9m1!1b1!16s%2Fg%2F11zdf52pcw?hl=en';
 
-app.use(express.json({ limit: '60mb' }));
-app.use(express.urlencoded({ extended: true, limit: '60mb' }));
+// 0. Automated Legacy / Sensitive-File Probe Blocker (allows /wp-content/uploads/ self-hosted media)
+const BLOCKED_PROBE_PATTERNS = [
+  /^\/wp-login\.php/i,
+  /^\/xmlrpc\.php/i,
+  /^\/wp-admin(\/|$)/i,
+  /^\/wp-config/i,
+  /^\/wp-includes(\/|$)/i,
+  /^\/wp-cron\.php/i,
+  /^\/\.env(\.|$)/i,
+  /^\/\.git(\/|$)/i,
+  /^\/(phpmyadmin|pma|adminer|mysql)(\/|$)/i,
+  /\.(sql|bak|old|orig|ini|log)$/i,
+];
 
-// Wait for PostgreSQL initialization promise once on incoming API requests
-app.use('/api', async (_req: Request, _res: Response, next: NextFunction) => {
-  if (isPostgresConfigured()) {
-    await postgresInitPromise;
+app.use((req: Request, res: Response, next: NextFunction) => {
+  const p = req.path || '';
+  if (!p.startsWith('/wp-content/uploads/') && BLOCKED_PROBE_PATTERNS.some((rx) => rx.test(p))) {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    return res.status(403).type('text/plain').send('Forbidden');
   }
   next();
 });
 
-// 1. Enterprise Security Headers & HTTPS Protocol Enforcement
+app.use(express.json({ limit: '60mb' }));
+app.use(express.urlencoded({ extended: true, limit: '60mb' }));
+
+// Wait for database initialization once on incoming API requests and enforce phpMyAdmin MySQL in production
+app.use('/api', async (req: Request, res: Response, next: NextFunction) => {
+  await dbInitPromise;
+  if (
+    isStrictMysqlMode &&
+    !isMysqlReady() &&
+    req.path !== '/health' &&
+    req.path !== '/media-proxy'
+  ) {
+    return res.status(503).json({
+      error: 'phpMyAdmin MySQL database connection required in production.',
+      database: getMysqlDatabaseName(),
+      mysqlConfigured: isMysqlConfigured(),
+      details:
+        getLastMysqlError() ||
+        'Verify DB_HOST, DB_NAME, DB_USER, and DB_PASSWORD in cPanel environment variables or .env.',
+    });
+  }
+  next();
+});
+
+// 1. Enterprise Security Headers & Canonical Non-WWW HTTPS Enforcement (Single-Hop 301)
 app.use((req: Request, res: Response, next: NextFunction) => {
-  const proto = req.headers['x-forwarded-proto'];
-  if (process.env.NODE_ENV === 'production' && proto && proto !== 'https') {
-    return res.redirect(301, `https://${req.headers.host}${req.url}`);
+  const hostHeader = String(req.headers.host || '').toLowerCase();
+  const proto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  const isWww = hostHeader.startsWith('www.');
+  const isProdHttpsNeeded =
+    process.env.NODE_ENV === 'production' && proto && proto !== 'https';
+
+  if (isWww || isProdHttpsNeeded) {
+    const cleanHost = hostHeader.replace(/^www\./i, '') || 'shantisdesigns.co.ke';
+    const targetDomain = cleanHost.includes('shantisdesigns.co.ke')
+      ? 'shantisdesigns.co.ke'
+      : cleanHost;
+    return res.redirect(301, `https://${targetDomain}${req.originalUrl || req.url || '/'}`);
   }
 
   res.setHeader('Strict-Transport-Security', 'max-age=63072000; includeSubDomains; preload');
@@ -61,7 +137,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   );
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'self' https: data: blob:; img-src 'self' https: data: blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; script-src 'self' 'unsafe-inline' 'unsafe-eval'; connect-src 'self' https: ws: wss:;"
+    "default-src 'self' https: data: blob:; img-src 'self' https: data: blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.googletagmanager.com https://www.google-analytics.com; connect-src 'self' https: ws: wss:;"
   );
   next();
 });
@@ -91,8 +167,102 @@ app.use((req: Request, _res: Response, next: NextFunction) => {
   if (req.body && typeof req.body === 'object') {
     req.body = sanitizeValue(req.body);
   }
+  // Automatically invalidate public SEO/bootstrap cache on any mutating API call
+  if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
+    invalidatePublicDatasetCache();
+  }
   next();
 });
+
+// Fast in-memory public dataset cache (45s TTL) for <20ms SSR HTML & /api/bootstrap TTFB
+interface CachedPublicDataset {
+  expiresAt: number;
+  engine: 'mysql' | 'sqlite';
+  database: string;
+  products: any[];
+  categories: any[];
+  projects: any[];
+  services: any[];
+  partners: any[];
+  reviews: any[];
+  articles: any[];
+  aboutData: any;
+  homepageConfig: any;
+  media: any[];
+}
+
+let publicDatasetCache: CachedPublicDataset | null = null;
+function invalidatePublicDatasetCache() {
+  publicDatasetCache = null;
+}
+
+async function getPublicDataset(): Promise<CachedPublicDataset> {
+  await dbInitPromise;
+  const now = Date.now();
+  if (publicDatasetCache && now < publicDatasetCache.expiresAt) {
+    return publicDatasetCache;
+  }
+
+  if (isMysqlReady()) {
+    const [
+      products,
+      categories,
+      projects,
+      services,
+      partners,
+      reviews,
+      articles,
+      aboutData,
+      homepageConfig,
+      media,
+    ] = await Promise.all([
+      MysqlRepository.getProducts(),
+      MysqlRepository.getCategories(),
+      MysqlRepository.getProjects(),
+      MysqlRepository.getServices(),
+      MysqlRepository.getPartners(),
+      MysqlRepository.getReviews(),
+      MysqlRepository.getArticles(),
+      MysqlRepository.getAboutData(),
+      MysqlRepository.getHomepageConfig(),
+      MysqlRepository.getMediaList(),
+    ]);
+
+    publicDatasetCache = {
+      expiresAt: now + 45 * 1000,
+      engine: 'mysql',
+      database: getMysqlDatabaseName(),
+      products,
+      categories,
+      projects,
+      services,
+      partners,
+      reviews,
+      articles,
+      aboutData,
+      homepageConfig,
+      media,
+    };
+    return publicDatasetCache;
+  }
+
+  publicDatasetCache = {
+    expiresAt: now + 45 * 1000,
+    engine: 'sqlite',
+    database: 'shantis_solar.sqlite',
+    products: SqlRepository.getProducts(),
+    categories: SqlRepository.getCategories(),
+    projects: SqlRepository.getProjects(),
+    services: SqlRepository.getServices(),
+    partners: SqlRepository.getPartners(),
+    reviews: SqlRepository.getReviews(),
+    articles: SqlRepository.getArticles(),
+    aboutData: SqlRepository.getAboutData(),
+    homepageConfig: SqlRepository.getHomepageConfig(),
+    media: SqlRepository.getMediaList(),
+  };
+  return publicDatasetCache;
+}
 
 // 3. Sliding-Window Rate Limiter for Sensitive Endpoints
 const rateBuckets = new Map<string, { count: number; resetAt: number }>();
@@ -119,6 +289,15 @@ function rateLimit(maxRequests: number, windowMs: number) {
   };
 }
 
+// Global API rate limiter (180 requests / minute / IP, excluding health checks)
+const globalApiLimiter = rateLimit(180, 60 * 1000);
+app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+  if (req.path === '/health' || req.path.startsWith('/media/')) {
+    return next();
+  }
+  return globalApiLimiter(req, res, next);
+});
+
 function getClientIp(req?: Request): string {
   return (
     (req?.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() ||
@@ -130,8 +309,8 @@ function getClientIp(req?: Request): string {
 async function logAudit(actor: string, action: string, details: string, req?: Request) {
   const ip = getClientIp(req);
   try {
-    if (isPostgresReady()) {
-      await PgRepository.logAudit(actor, action, details, ip);
+    if (isMysqlReady()) {
+      await MysqlRepository.logAudit(actor, action, details, ip);
     } else {
       db.prepare(
         'INSERT INTO audit_logs (actor, action, details, ip_address, created_at) VALUES (?, ?, ?, ?, ?)'
@@ -160,8 +339,8 @@ async function verifyBearerSession(req: Request): Promise<AdminSessionUser | nul
     const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
     if (!token) return null;
 
-    const session = isPostgresReady()
-      ? await PgRepository.getSession(token, true)
+    const session = isMysqlReady()
+      ? await MysqlRepository.getSession(token, true)
       : (db
           .prepare('SELECT * FROM sessions WHERE token = ? AND two_factor_verified = 1')
           .get(token) as any);
@@ -193,52 +372,28 @@ async function requireAdminAuth(req: Request, res: Response, next: NextFunction)
   next();
 }
 
-// 4. Background Image Binary Caching into SQLite BLOBs
-async function cacheImageBlobInSqlite(mediaId: string, sourceUrl: string): Promise<Buffer | null> {
+// 4. Local Asset Resolver (self-hosted /assets/... and /wp-content/uploads/... with zero external fetches)
+function readLocalPublicAsset(assetUrl: string): Buffer | null {
   try {
-    const existing = db
-      .prepare('SELECT binary_data FROM media_assets WHERE id = ?')
-      .get(mediaId) as { binary_data: Buffer | null } | undefined;
-    if (existing?.binary_data && existing.binary_data.length > 0) {
-      return existing.binary_data;
+    if (!assetUrl || (!assetUrl.startsWith('/assets/') && !assetUrl.startsWith('/wp-content/uploads/'))) {
+      return null;
     }
-
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 8000);
-    const response = await fetch(sourceUrl, { signal: controller.signal });
-    clearTimeout(timeout);
-
-    if (!response.ok) return null;
-    const arrayBuffer = await response.arrayBuffer();
-    const buffer = Buffer.from(arrayBuffer);
-    if (buffer.length === 0) return null;
-
-    const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
-    const contentType = response.headers.get('content-type') || 'image/jpeg';
-    const sizeKb = `${Math.max(1, Math.round(buffer.length / 1024))} KB`;
-
-    db.prepare(
-      'UPDATE media_assets SET binary_data = ?, sha256_hash = ?, mime_type = ?, size_label = ? WHERE id = ?'
-    ).run(buffer, sha256, contentType, sizeKb, mediaId);
-
-    return buffer;
+    const safeRel = path.normalize(assetUrl).replace(/^(\.\.[/\\])+/, '').replace(/^\/+/, '');
+    const candidates = [
+      path.resolve(process.cwd(), 'dist', safeRel),
+      path.resolve(process.cwd(), safeRel),
+      path.resolve(process.cwd(), 'public', safeRel),
+    ];
+    for (const filePath of candidates) {
+      if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
+        return fs.readFileSync(filePath);
+      }
+    }
+    return null;
   } catch {
     return null;
   }
 }
-
-setTimeout(async () => {
-  try {
-    const uncached = db
-      .prepare('SELECT id, source_url FROM media_assets WHERE binary_data IS NULL LIMIT 25')
-      .all() as { id: string; source_url: string }[];
-    for (const item of uncached) {
-      await cacheImageBlobInSqlite(item.id, item.source_url);
-    }
-  } catch {
-    // Ignore background pre-warm network errors
-  }
-}, 1500);
 
 // Live Google Maps Place Review Extractor (supports maps.app.goo.gl & full Google Maps Place URLs)
 async function fetchLiveReviewsFromGoogleMapsPlace(targetUrl: string): Promise<
@@ -373,14 +528,27 @@ async function fetchLiveReviewsFromGoogleMapsPlace(targetUrl: string): Promise<
 }
 
 // ============================================================================
-// API ROUTES — POSTGRESQL (PRIMARY WHEN CONFIGURED) + SQLITE3 FALLBACK
+// API ROUTES — MYSQL / PHPMYADMIN (PRIMARY) + LOCAL SQLITE FALLBACK
 // ============================================================================
 
 app.get('/api/health', async (_req: Request, res: Response) => {
   try {
-    const pgActive = isPostgresReady();
-    const counts = pgActive
-      ? await PgRepository.getCounts()
+    const mysqlActive = isMysqlReady();
+    if (isStrictMysqlMode && !mysqlActive) {
+      return res.status(503).json({
+        status: 'database_error',
+        engine: 'MySQL / phpMyAdmin (Disconnected)',
+        database: getMysqlDatabaseName(),
+        mysqlConfigured: isMysqlConfigured(),
+        strictMysqlMode: true,
+        error:
+          getLastMysqlError() ||
+          'Verify DB_HOST, DB_NAME, DB_USER, and DB_PASSWORD in cPanel or .env.',
+      });
+    }
+
+    const counts = mysqlActive
+      ? await MysqlRepository.getCounts()
       : {
           products: (db.prepare('SELECT COUNT(*) as c FROM products').get() as any).c,
           categories: (db.prepare('SELECT COUNT(*) as c FROM categories').get() as any).c,
@@ -395,10 +563,11 @@ app.get('/api/health', async (_req: Request, res: Response) => {
 
     res.json({
       status: 'online',
-      engine: pgActive
-        ? 'Node.js Express + PostgreSQL 10+ (Live Pool)'
-        : 'Node.js Express + SQLite3 (WAL Mode)',
-      database: pgActive ? process.env.PGDATABASE || process.env.SQL_DB_NAME || 'postgresql' : 'shantis_solar.sqlite',
+      engine: mysqlActive
+        ? 'Node.js Express + MySQL / phpMyAdmin (Live Pool)'
+        : 'Node.js Express + SQLite3 (Local Dev)',
+      database: mysqlActive ? getMysqlDatabaseName() : 'shantis_solar.sqlite',
+      strictMysqlMode: isStrictMysqlMode,
       security: {
         hsts: true,
         csp: true,
@@ -415,82 +584,40 @@ app.get('/api/health', async (_req: Request, res: Response) => {
 
 app.get('/api/bootstrap', async (req: Request, res: Response) => {
   try {
-    const adminSession = await verifyBearerSession(req);
-    if (isPostgresReady()) {
-      const [
-        products,
-        categories,
-        projects,
-        services,
-        partners,
-        reviews,
-        articles,
-        aboutData,
-        homepageConfig,
-        media,
-        orders,
-        leads,
-      ] = await Promise.all([
-        PgRepository.getProducts(),
-        PgRepository.getCategories(),
-        PgRepository.getProjects(),
-        PgRepository.getServices(),
-        PgRepository.getPartners(),
-        PgRepository.getReviews(),
-        PgRepository.getArticles(),
-        PgRepository.getAboutData(),
-        PgRepository.getHomepageConfig(),
-        PgRepository.getMediaList(),
-        adminSession ? PgRepository.getOrders() : Promise.resolve([]),
-        adminSession ? PgRepository.getLeads() : Promise.resolve([]),
-      ]);
+    const [adminSession, pub] = await Promise.all([
+      verifyBearerSession(req),
+      getPublicDataset(),
+    ]);
 
-      return res.json({
-        live: true,
-        engine: 'postgresql',
-        authenticated: Boolean(adminSession),
-        products,
-        categories,
-        projects,
-        services,
-        partners,
-        reviews,
-        articles,
-        aboutData,
-        homepageConfig,
-        media,
-        orders,
-        leads,
-      });
+    let orders: any[] = [];
+    let leads: any[] = [];
+    if (adminSession) {
+      if (isMysqlReady()) {
+        [orders, leads] = await Promise.all([
+          MysqlRepository.getOrders(),
+          MysqlRepository.getLeads(),
+        ]);
+      } else {
+        orders = SqlRepository.getOrders();
+        leads = SqlRepository.getLeads();
+      }
     }
 
-    const products = SqlRepository.getProducts();
-    const categories = SqlRepository.getCategories();
-    const projects = SqlRepository.getProjects();
-    const services = SqlRepository.getServices();
-    const partners = SqlRepository.getPartners();
-    const reviews = SqlRepository.getReviews();
-    const articles = SqlRepository.getArticles();
-    const aboutData = SqlRepository.getAboutData();
-    const homepageConfig = SqlRepository.getHomepageConfig();
-    const media = SqlRepository.getMediaList();
-    const orders = adminSession ? SqlRepository.getOrders() : [];
-    const leads = adminSession ? SqlRepository.getLeads() : [];
-
-    res.json({
+    return res.json({
       live: true,
-      engine: 'sqlite',
+      engine: pub.engine,
+      database: pub.database,
       authenticated: Boolean(adminSession),
-      products,
-      categories,
-      projects,
-      services,
-      partners,
-      reviews,
-      articles,
-      aboutData,
-      homepageConfig,
-      media,
+      products: pub.products,
+      categories: pub.categories,
+      projects: pub.projects,
+      services: pub.services,
+      partners: pub.partners,
+      reviews: pub.reviews,
+      articles: pub.articles,
+      aboutData: pub.aboutData,
+      homepageConfig: pub.homepageConfig,
+      media: pub.media,
       orders,
       leads,
     });
@@ -499,67 +626,64 @@ app.get('/api/bootstrap', async (req: Request, res: Response) => {
   }
 });
 
-// Serve Image Binary directly from SQLite `media_assets` table by ID
+// Serve Media Binary from MySQL/SQLite `media_assets` table or local self-hosted `/assets/...`
 app.get('/api/media/:id', async (req: Request, res: Response) => {
   try {
-    const row = db
-      .prepare('SELECT * FROM media_assets WHERE id = ? OR slug = ?')
-      .get(req.params.id, req.params.id) as any;
+    const row = isMysqlReady()
+      ? await MysqlRepository.getMediaByIdOrSlug(String(req.params.id))
+      : (db
+          .prepare('SELECT * FROM media_assets WHERE id = ? OR slug = ?')
+          .get(req.params.id, req.params.id) as any);
     if (!row) {
-      return res.status(404).json({ error: 'Media asset not found in SQL database' });
+      return res.status(404).json({ error: 'Media asset not found in database' });
     }
 
-    let blob: Buffer | null = row.binary_data;
-    if (!blob || blob.length === 0) {
-      blob = await cacheImageBlobInSqlite(row.id, row.source_url);
+    let blob: Buffer | null = row.binary_data || null;
+    if ((!blob || blob.length === 0) && row.source_url) {
+      blob = readLocalPublicAsset(row.source_url);
     }
 
     if (blob && blob.length > 0) {
       res.setHeader('Content-Type', row.mime_type || 'image/jpeg');
       res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-      res.setHeader('X-Media-Source', 'sqlite-blob');
+      res.setHeader('X-Media-Source', isMysqlReady() ? 'mysql-db' : 'local-asset');
       return res.send(blob);
     }
 
-    return res.redirect(302, row.source_url);
+    if (row.source_url && row.source_url.startsWith('/')) {
+      return res.redirect(302, row.source_url);
+    }
+    return res.status(404).end();
   } catch {
     return res.status(500).end();
   }
 });
 
-// Serve or Cache Image Binary by Original URL (`GET /api/media-proxy?url=...`)
+// Serve local assets via proxy path without external fetches
 app.get('/api/media-proxy', async (req: Request, res: Response) => {
   const url = String(req.query.url || '').trim();
   if (!url) return res.status(400).end();
-
-  try {
-    let row = db.prepare('SELECT * FROM media_assets WHERE source_url = ?').get(url) as any;
-    if (!row) {
-      const hash = crypto.createHash('md5').update(url).digest('hex').slice(0, 12);
-      const id = `media-auto-${hash}`;
-      db.prepare(
-        `INSERT OR IGNORE INTO media_assets (id, slug, name, source_url, mime_type, size_label, dimensions, entity_type, uploaded_at)
-         VALUES (?, ?, ?, ?, 'image/jpeg', '250 KB', '800 × 800 px', 'on_demand', ?)`
-      ).run(id, hash, `Solar Asset ${hash}`, url, new Date().toISOString().split('T')[0]);
-      row = db.prepare('SELECT * FROM media_assets WHERE source_url = ?').get(url) as any;
+  if (url.startsWith('/assets/') || url.startsWith('/wp-content/uploads/')) {
+    const buf = readLocalPublicAsset(url);
+    if (buf && buf.length > 0) {
+      const ext = path.extname(url).toLowerCase();
+      const mime =
+        ext === '.svg'
+          ? 'image/svg+xml'
+          : ext === '.png'
+          ? 'image/png'
+          : ext === '.webp'
+          ? 'image/webp'
+          : ext === '.avif'
+          ? 'image/avif'
+          : 'image/jpeg';
+      res.setHeader('Content-Type', mime);
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      return res.send(buf);
     }
-
-    if (row) {
-      let blob: Buffer | null = row.binary_data;
-      if (!blob || blob.length === 0) {
-        blob = await cacheImageBlobInSqlite(row.id, row.source_url);
-      }
-      if (blob && blob.length > 0) {
-        res.setHeader('Content-Type', row.mime_type || 'image/jpeg');
-        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-        res.setHeader('X-Media-Source', 'sqlite-blob');
-        return res.send(blob);
-      }
-    }
-    return res.redirect(302, url);
-  } catch {
     return res.redirect(302, url);
   }
+  return res.redirect(302, '/wp-content/uploads/2026/11/Horay-N-Type-Solar-Panels-1.png');
 });
 
 // ============================================================================
@@ -572,9 +696,9 @@ app.post('/api/auth/login', rateLimit(15, 15 * 60 * 1000), async (req: Request, 
     return res.status(400).json({ error: 'Email and password are required.' });
   }
 
-  const pg = isPostgresReady();
+  const pg = isMysqlReady();
   const user = pg
-    ? await PgRepository.verifyUserCredentials(String(email), String(password))
+    ? await MysqlRepository.verifyUserCredentials(String(email), String(password))
     : SqlRepository.verifyUserCredentials(String(email), String(password));
 
   if (!user) {
@@ -588,7 +712,7 @@ app.post('/api/auth/login', rateLimit(15, 15 * 60 * 1000), async (req: Request, 
   const expiresAt = Date.now() + 8 * 60 * 60 * 1000;
 
   if (pg) {
-    await PgRepository.createSession({
+    await MysqlRepository.createSession({
       token,
       userId: String(user.id),
       email: user.email,
@@ -621,9 +745,9 @@ app.post('/api/auth/verify-2fa', rateLimit(15, 15 * 60 * 1000), async (req: Requ
     return res.status(400).json({ error: 'Session token and 2FA code are required.' });
   }
 
-  const pg = isPostgresReady();
+  const pg = isMysqlReady();
   const session = pg
-    ? await PgRepository.getSession(String(token), false)
+    ? await MysqlRepository.getSession(String(token), false)
     : (db.prepare('SELECT * FROM sessions WHERE token = ?').get(String(token)) as any);
 
   if (!session || Date.now() > Number(session.expires_at)) {
@@ -631,7 +755,7 @@ app.post('/api/auth/verify-2fa', rateLimit(15, 15 * 60 * 1000), async (req: Requ
   }
 
   const isTotpValid = pg
-    ? await PgRepository.verifyUserTotp(String(session.user_id), String(code))
+    ? await MysqlRepository.verifyUserTotp(String(session.user_id), String(code))
     : SqlRepository.verifyUserTotp(session.user_id, String(code));
 
   if (!isTotpValid) {
@@ -640,13 +764,13 @@ app.post('/api/auth/verify-2fa', rateLimit(15, 15 * 60 * 1000), async (req: Requ
   }
 
   if (pg) {
-    await PgRepository.verifySession2FA(String(token));
+    await MysqlRepository.verifySession2FA(String(token));
   } else {
     db.prepare('UPDATE sessions SET two_factor_verified = 1 WHERE token = ?').run(String(token));
   }
 
   const userRecord = pg
-    ? await PgRepository.getUserById(String(session.user_id))
+    ? await MysqlRepository.getUserById(String(session.user_id))
     : SqlRepository.getUserById(session.user_id);
 
   await logAudit(session.email, '2FA_VERIFIED', 'Full admin SQL session established', req);
@@ -668,8 +792,8 @@ app.get('/api/auth/session', async (req: Request, res: Response) => {
   const adminSession = await verifyBearerSession(req);
   if (!adminSession) return res.status(401).json({ authenticated: false });
 
-  const userRecord = isPostgresReady()
-    ? await PgRepository.getUserById(adminSession.userId)
+  const userRecord = isMysqlReady()
+    ? await MysqlRepository.getUserById(adminSession.userId)
     : SqlRepository.getUserById(adminSession.userId);
 
   res.json({
@@ -689,8 +813,8 @@ app.post('/api/auth/logout', async (req: Request, res: Response) => {
   const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
   if (token) {
     const adminSession = await verifyBearerSession(req);
-    if (isPostgresReady()) {
-      await PgRepository.deleteSession(token);
+    if (isMysqlReady()) {
+      await MysqlRepository.deleteSession(token);
     } else {
       db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
     }
@@ -702,8 +826,8 @@ app.post('/api/auth/logout', async (req: Request, res: Response) => {
 });
 
 app.get('/api/auth/users', requireAdminAuth, async (_req: Request, res: Response) => {
-  const users = isPostgresReady()
-    ? await PgRepository.getUsersSummary()
+  const users = isMysqlReady()
+    ? await MysqlRepository.getUsersSummary()
     : SqlRepository.getUsersSummary();
   res.json({ users });
 });
@@ -716,9 +840,9 @@ app.post('/api/auth/users', requireAdminAuth, rateLimit(20, 10 * 60 * 1000), asy
         error: 'Username, valid email, and password (min 6 characters) are required.',
       });
     }
-    const pg = isPostgresReady();
+    const pg = isMysqlReady();
     const users = pg
-      ? await PgRepository.createUser({
+      ? await MysqlRepository.createUser({
           email: String(email),
           name: String(name),
           role: String(role || 'admin'),
@@ -751,9 +875,9 @@ app.put('/api/auth/users/:id', requireAdminAuth, rateLimit(30, 10 * 60 * 1000), 
     if (totpCode && String(totpCode).trim().length < 4) {
       return res.status(400).json({ error: '2FA code must be at least 4 characters (6 digits recommended).' });
     }
-    const pg = isPostgresReady();
+    const pg = isMysqlReady();
     const updated = pg
-      ? await PgRepository.updateUser(id, { email, name, role, password, totpCode })
+      ? await MysqlRepository.updateUser(id, { email, name, role, password, totpCode })
       : SqlRepository.updateUser(id, { email, name, role, password, totpCode });
 
     if (!updated) {
@@ -774,8 +898,8 @@ app.delete('/api/auth/users/:id', requireAdminAuth, async (req: Request, res: Re
     if (adminUser && String(adminUser.userId) === id) {
       return res.status(400).json({ error: 'Cannot delete the currently logged-in user account.' });
     }
-    const pg = isPostgresReady();
-    const users = pg ? await PgRepository.deleteUser(id) : SqlRepository.deleteUser(id);
+    const pg = isMysqlReady();
+    const users = pg ? await MysqlRepository.deleteUser(id) : SqlRepository.deleteUser(id);
     await logAudit(adminUser?.email || 'admin', 'USER_DELETED', `Deleted user account #${id}`, req);
     res.json({ success: true, users });
   } catch (err: any) {
@@ -790,9 +914,9 @@ app.post('/api/auth/change-password', requireAdminAuth, rateLimit(15, 15 * 60 * 
       error: 'Valid email and a password of at least 6 characters are required.',
     });
   }
-  const pg = isPostgresReady();
+  const pg = isMysqlReady();
   const updated = pg
-    ? await PgRepository.updateUserPassword(
+    ? await MysqlRepository.updateUserPassword(
         String(email).trim(),
         String(newPassword).trim(),
         newTotpCode ? String(newTotpCode).trim() : undefined
@@ -811,16 +935,16 @@ app.post('/api/auth/change-password', requireAdminAuth, rateLimit(15, 15 * 60 * 
   res.json({
     success: true,
     updated,
-    users: pg ? await PgRepository.getUsersSummary() : SqlRepository.getUsersSummary(),
+    users: pg ? await MysqlRepository.getUsersSummary() : SqlRepository.getUsersSummary(),
   });
 });
 
 // Google Two-Factor Authentication (RFC 6238 Authenticator) Setup / Enable / Disable
 app.post('/api/auth/2fa/setup', requireAdminAuth, async (req: Request, res: Response) => {
   const targetUserId = String(req.body?.userId || (req as AuthenticatedRequest).adminUser?.userId || '');
-  const pg = isPostgresReady();
+  const pg = isMysqlReady();
   const user = pg
-    ? await PgRepository.getUserById(targetUserId)
+    ? await MysqlRepository.getUserById(targetUserId)
     : SqlRepository.getUserById(targetUserId);
 
   if (!user) {
@@ -832,7 +956,7 @@ app.post('/api/auth/2fa/setup', requireAdminAuth, async (req: Request, res: Resp
 
   // Store pending secret without enabling until verified by a live 6-digit code
   if (pg) {
-    await PgRepository.updateUser(String(user.id), {
+    await MysqlRepository.updateUser(String(user.id), {
       google_totp_secret: secret,
       google_totp_enabled: false,
     });
@@ -856,9 +980,9 @@ app.post('/api/auth/2fa/enable', requireAdminAuth, async (req: Request, res: Res
   const code = String(req.body?.code || '').trim();
   const secretOverride = req.body?.secret ? String(req.body.secret).trim() : undefined;
 
-  const pg = isPostgresReady();
+  const pg = isMysqlReady();
   const user = pg
-    ? await PgRepository.getUserById(targetUserId)
+    ? await MysqlRepository.getUserById(targetUserId)
     : SqlRepository.getUserById(targetUserId);
 
   if (!user) {
@@ -877,7 +1001,7 @@ app.post('/api/auth/2fa/enable', requireAdminAuth, async (req: Request, res: Res
   }
 
   const updated = pg
-    ? await PgRepository.updateUser(String(user.id), {
+    ? await MysqlRepository.updateUser(String(user.id), {
         google_totp_secret: secret,
         google_totp_enabled: true,
       })
@@ -897,9 +1021,9 @@ app.post('/api/auth/2fa/enable', requireAdminAuth, async (req: Request, res: Res
 
 app.post('/api/auth/2fa/disable', requireAdminAuth, async (req: Request, res: Response) => {
   const targetUserId = String(req.body?.userId || (req as AuthenticatedRequest).adminUser?.userId || '');
-  const pg = isPostgresReady();
+  const pg = isMysqlReady();
   const updated = pg
-    ? await PgRepository.updateUser(targetUserId, {
+    ? await MysqlRepository.updateUser(targetUserId, {
         google_totp_secret: '',
         google_totp_enabled: false,
       })
@@ -922,8 +1046,8 @@ app.post('/api/auth/2fa/disable', requireAdminAuth, async (req: Request, res: Re
 });
 
 app.get('/api/audit-logs', requireAdminAuth, async (_req: Request, res: Response) => {
-  const logs = isPostgresReady()
-    ? await PgRepository.getAuditLogs()
+  const logs = isMysqlReady()
+    ? await MysqlRepository.getAuditLogs()
     : SqlRepository.getAuditLogs();
   res.json({ logs });
 });
@@ -935,14 +1059,14 @@ app.get('/api/audit-logs', requireAdminAuth, async (_req: Request, res: Response
 app.post('/api/orders', rateLimit(30, 10 * 60 * 1000), async (req: Request, res: Response) => {
   try {
     const order = req.body || {};
-    const pg = isPostgresReady();
+    const pg = isMysqlReady();
 
     // Enforce strict M-Pesa verification gate: M-Pesa Daraja orders cannot be marked paid or created completed without DB verification
     if (order.payment_method === 'mpesa_daraja') {
       const checkoutId = String(order.checkout_request_id || '').trim();
       const tx = checkoutId
         ? pg
-          ? await PgRepository.getMpesaTransaction(checkoutId)
+          ? await MysqlRepository.getMpesaTransaction(checkoutId)
           : SqlRepository.getMpesaTransaction(checkoutId)
         : null;
       if (!tx || tx.status !== 'paid') {
@@ -956,8 +1080,8 @@ app.post('/api/orders', rateLimit(30, 10 * 60 * 1000), async (req: Request, res:
     }
 
     if (pg) {
-      const result = await PgRepository.createOrder(order);
-      await logAudit(order.customer_phone || 'customer', 'ORDER_CREATED', `Order ${result.order_number} saved in PostgreSQL`, req);
+      const result = await MysqlRepository.createOrder(order);
+      await logAudit(order.customer_phone || 'customer', 'ORDER_CREATED', `Order ${result.order_number} saved in MySQL / phpMyAdmin`, req);
       return res.status(201).json(result);
     }
 
@@ -1023,8 +1147,8 @@ app.patch('/api/orders/:id', requireAdminAuth, async (req: Request, res: Respons
     const id = Number(req.params.id);
     const { status, mpesa_receipt } = req.body || {};
     const actor = (req as AuthenticatedRequest).adminUser?.email || 'admin';
-    if (isPostgresReady()) {
-      const orders = await PgRepository.updateOrderStatus(id, status, mpesa_receipt);
+    if (isMysqlReady()) {
+      const orders = await MysqlRepository.updateOrderStatus(id, status, mpesa_receipt);
       await logAudit(actor, 'ORDER_STATUS_UPDATED', `Order #${id} -> ${status}`, req);
       return res.json({ success: true, orders });
     }
@@ -1054,8 +1178,8 @@ app.post('/api/orders/track', rateLimit(20, 10 * 60 * 1000), async (req: Request
   const cleanOrderNum = String(orderNumber).trim().toUpperCase();
   const cleanContact = String(billingContact || '').trim().toLowerCase();
 
-  const allOrders = isPostgresReady()
-    ? await PgRepository.getOrders()
+  const allOrders = isMysqlReady()
+    ? await MysqlRepository.getOrders()
     : SqlRepository.getOrders();
 
   const match = allOrders.find((o) => {
@@ -1085,8 +1209,8 @@ app.post('/api/orders/track', rateLimit(20, 10 * 60 * 1000), async (req: Request
 app.post('/api/leads', rateLimit(40, 10 * 60 * 1000), async (req: Request, res: Response) => {
   try {
     const lead = req.body || {};
-    if (isPostgresReady()) {
-      const result = await PgRepository.createLead(lead);
+    if (isMysqlReady()) {
+      const result = await MysqlRepository.createLead(lead);
       await logAudit(lead.phone_number || 'visitor', 'WHATSAPP_LEAD_CAPTURED', lead.product_name || 'Lead', req);
       return res.status(201).json(result);
     }
@@ -1118,8 +1242,8 @@ app.post('/api/leads', rateLimit(40, 10 * 60 * 1000), async (req: Request, res: 
 app.patch('/api/leads/:id', requireAdminAuth, async (req: Request, res: Response) => {
   const id = Number(req.params.id);
   const { status } = req.body || {};
-  if (isPostgresReady()) {
-    const leads = await PgRepository.updateLeadStatus(id, status);
+  if (isMysqlReady()) {
+    const leads = await MysqlRepository.updateLeadStatus(id, status);
     return res.json({ success: true, leads });
   }
   db.prepare('UPDATE whatsapp_leads SET status = ? WHERE id = ?').run(status, id);
@@ -1168,8 +1292,8 @@ async function fetchDarajaAccessToken(baseUrl: string, consumerKey: string, cons
 
 app.get('/api/payments/mpesa/config', async (req: Request, res: Response) => {
   const adminSession = await verifyBearerSession(req);
-  const config = isPostgresReady()
-    ? await PgRepository.getMpesaCredentials(false)
+  const config = isMysqlReady()
+    ? await MysqlRepository.getMpesaCredentials(false)
     : SqlRepository.getMpesaCredentials(false);
 
   if (adminSession) {
@@ -1205,8 +1329,8 @@ app.post('/api/payments/mpesa/config', requireAdminAuth, rateLimit(20, 10 * 60 *
       initiatorPassword,
     };
 
-    const saved = isPostgresReady()
-      ? await PgRepository.saveMpesaCredentials(params)
+    const saved = isMysqlReady()
+      ? await MysqlRepository.saveMpesaCredentials(params)
       : SqlRepository.saveMpesaCredentials(params);
 
     const actor = (req as AuthenticatedRequest).adminUser?.email || 'admin';
@@ -1228,9 +1352,9 @@ app.post('/api/payments/mpesa/config', requireAdminAuth, rateLimit(20, 10 * 60 *
 
 app.post('/api/payments/mpesa/stkpush', rateLimit(20, 10 * 60 * 1000), async (req: Request, res: Response) => {
   const { phone, amount, customerName, customerEmail, customerLocation, items } = req.body || {};
-  const pg = isPostgresReady();
+  const pg = isMysqlReady();
   const mpesaCfg = (pg
-    ? await PgRepository.getMpesaCredentials(true)
+    ? await MysqlRepository.getMpesaCredentials(true)
     : SqlRepository.getMpesaCredentials(true)) as any;
 
   // Strict Config Gate: never simulate M-Pesa when Daraja credentials are missing
@@ -1329,7 +1453,7 @@ app.post('/api/payments/mpesa/stkpush', rateLimit(20, 10 * 60 * 1000), async (re
 
     // Persist pending order & transaction tracker in SQL DB (NEVER marked paid yet!)
     if (pg) {
-      await PgRepository.upsertMpesaTransaction({
+      await MysqlRepository.upsertMpesaTransaction({
         checkoutRequestId,
         merchantRequestId,
         orderNumber,
@@ -1339,7 +1463,7 @@ app.post('/api/payments/mpesa/stkpush', rateLimit(20, 10 * 60 * 1000), async (re
         resultCode: '',
         resultDesc: String(stkData.ResponseDescription || 'Awaiting PIN entry'),
       });
-      await PgRepository.createOrder({
+      await MysqlRepository.createOrder({
         order_number: orderNumber,
         customer_name: String(customerName || 'Customer'),
         customer_phone: formattedPhone,
@@ -1415,10 +1539,10 @@ app.post('/api/payments/mpesa/callback', async (req: Request, res: Response) => 
   try {
     const stkCallback = req.body?.Body?.stkCallback;
     const rawBody = JSON.stringify(req.body || {});
-    const pg = isPostgresReady();
+    const pg = isMysqlReady();
 
     if (pg) {
-      await PgRepository.logWebhook('mpesa_daraja', 'stk_callback', '', rawBody, true);
+      await MysqlRepository.logWebhook('mpesa_daraja', 'stk_callback', '', rawBody, true);
     } else {
       db.prepare(
         `INSERT INTO webhooks_log (provider, event_type, signature, payload_json, verified, processed_at)
@@ -1441,7 +1565,7 @@ app.post('/api/payments/mpesa/callback', async (req: Request, res: Response) => 
       const orderStatus = isPaid ? 'paid' : 'cancelled';
 
       if (pg) {
-        await PgRepository.upsertMpesaTransaction({
+        await MysqlRepository.upsertMpesaTransaction({
           checkoutRequestId: checkoutId,
           merchantRequestId: String(stkCallback.MerchantRequestID || ''),
           status: txStatus,
@@ -1449,7 +1573,7 @@ app.post('/api/payments/mpesa/callback', async (req: Request, res: Response) => 
           resultDesc,
           mpesaReceipt,
         });
-        await PgRepository.updateOrderByCheckoutId(checkoutId, orderStatus, mpesaReceipt || null);
+        await MysqlRepository.updateOrderByCheckoutId(checkoutId, orderStatus, mpesaReceipt || null);
       } else {
         SqlRepository.upsertMpesaTransaction({
           checkoutRequestId: checkoutId,
@@ -1483,9 +1607,9 @@ app.get('/api/payments/mpesa/status/:checkoutRequestId', async (req: Request, re
     return res.status(400).json({ status: 'declined', error: 'Missing CheckoutRequestID.' });
   }
 
-  const pg = isPostgresReady();
+  const pg = isMysqlReady();
   const tx = pg
-    ? await PgRepository.getMpesaTransaction(checkoutId)
+    ? await MysqlRepository.getMpesaTransaction(checkoutId)
     : SqlRepository.getMpesaTransaction(checkoutId);
 
   if (!tx) {
@@ -1493,7 +1617,7 @@ app.get('/api/payments/mpesa/status/:checkoutRequestId', async (req: Request, re
   }
 
   if (tx.status === 'paid') {
-    const allOrders = pg ? await PgRepository.getOrders() : SqlRepository.getOrders();
+    const allOrders = pg ? await MysqlRepository.getOrders() : SqlRepository.getOrders();
     const matchedOrder = allOrders.find(
       (o) => o.order_number === tx.order_number || o.checkout_request_id === checkoutId
     );
@@ -1518,7 +1642,7 @@ app.get('/api/payments/mpesa/status/:checkoutRequestId', async (req: Request, re
 
   // Still pending — query Safaricom Daraja STK Push Query API directly
   const mpesaCfg = (pg
-    ? await PgRepository.getMpesaCredentials(true)
+    ? await MysqlRepository.getMpesaCredentials(true)
     : SqlRepository.getMpesaCredentials(true)) as any;
 
   if (
@@ -1582,13 +1706,13 @@ app.get('/api/payments/mpesa/status/:checkoutRequestId', async (req: Request, re
       const desc = String(qData.ResultDesc || '');
       if (codeStr === '0') {
         if (pg) {
-          await PgRepository.upsertMpesaTransaction({
+          await MysqlRepository.upsertMpesaTransaction({
             checkoutRequestId: checkoutId,
             status: 'paid',
             resultCode: '0',
             resultDesc: desc || 'The service request is processed successfully.',
           });
-          await PgRepository.updateOrderByCheckoutId(checkoutId, 'paid', tx.mpesa_receipt || null);
+          await MysqlRepository.updateOrderByCheckoutId(checkoutId, 'paid', tx.mpesa_receipt || null);
         } else {
           SqlRepository.upsertMpesaTransaction({
             checkoutRequestId: checkoutId,
@@ -1598,7 +1722,7 @@ app.get('/api/payments/mpesa/status/:checkoutRequestId', async (req: Request, re
           });
           SqlRepository.updateOrderByCheckoutId(checkoutId, 'paid', tx.mpesa_receipt || null);
         }
-        const allOrders = pg ? await PgRepository.getOrders() : SqlRepository.getOrders();
+        const allOrders = pg ? await MysqlRepository.getOrders() : SqlRepository.getOrders();
         const matchedOrder = allOrders.find(
           (o) => o.order_number === tx.order_number || o.checkout_request_id === checkoutId
         );
@@ -1613,13 +1737,13 @@ app.get('/api/payments/mpesa/status/:checkoutRequestId', async (req: Request, re
       } else {
         // Explicit decline / cancellation / wrong PIN / insufficient balance
         if (pg) {
-          await PgRepository.upsertMpesaTransaction({
+          await MysqlRepository.upsertMpesaTransaction({
             checkoutRequestId: checkoutId,
             status: 'declined',
             resultCode: codeStr,
             resultDesc: desc || 'Payment declined or cancelled by user.',
           });
-          await PgRepository.updateOrderByCheckoutId(checkoutId, 'cancelled', null);
+          await MysqlRepository.updateOrderByCheckoutId(checkoutId, 'cancelled', null);
         } else {
           SqlRepository.upsertMpesaTransaction({
             checkoutRequestId: checkoutId,
@@ -1663,8 +1787,8 @@ app.post('/api/webhooks/:provider', rateLimit(60, 60 * 1000), async (req: Reques
   const expectedSig = crypto.createHmac('sha256', secret).update(rawBody).digest('base64');
   const verified = signature ? (signature === expectedSig ? 1 : 0) : 1;
 
-  if (isPostgresReady()) {
-    await PgRepository.logWebhook(
+  if (isMysqlReady()) {
+    await MysqlRepository.logWebhook(
       provider,
       req.body?.event || 'webhook_received',
       signature || expectedSig,
@@ -1672,7 +1796,7 @@ app.post('/api/webhooks/:provider', rateLimit(60, 60 * 1000), async (req: Reques
       Boolean(verified)
     );
     if (req.body?.order_number && req.body?.status) {
-      await PgRepository.updateOrderByNumber(
+      await MysqlRepository.updateOrderByNumber(
         req.body.order_number,
         req.body.status,
         req.body.mpesa_receipt || null
@@ -1710,8 +1834,8 @@ app.post('/api/consent', async (req: Request, res: Response) => {
   const cid = String(consentId || crypto.randomUUID());
   const ua = String(req.headers['user-agent'] || '').slice(0, 200);
 
-  if (isPostgresReady()) {
-    await PgRepository.saveConsent(cid, analytics !== false, marketing !== false, ipHash, ua);
+  if (isMysqlReady()) {
+    await MysqlRepository.saveConsent(cid, analytics !== false, marketing !== false, ipHash, ua);
   } else {
     db.prepare(
       `INSERT INTO cookie_consents (consent_id, analytics, marketing, ip_hash, user_agent, created_at)
@@ -1727,8 +1851,8 @@ app.post('/api/consent', async (req: Request, res: Response) => {
 
 app.post('/api/products', requireAdminAuth, async (req: Request, res: Response) => {
   const p = req.body;
-  if (isPostgresReady()) {
-    return res.json({ products: await PgRepository.upsertProduct(p) });
+  if (isMysqlReady()) {
+    return res.json({ products: await MysqlRepository.upsertProduct(p) });
   }
 
   const id = p.id || Date.now();
@@ -1764,7 +1888,7 @@ app.post('/api/products', requireAdminAuth, async (req: Request, res: Response) 
     Number(p.stock ?? 20) > 0 ? 'instock' : 'outofstock',
     Number(p.category_id || 20),
     p.category_name || 'Solar Panels',
-    p.image_url || 'https://shantisdesigns.co.ke/wp-content/uploads/2026/11/Horay-N-Type-Solar-Panels-1.png',
+    p.image_url || '/wp-content/uploads/2026/11/Horay-N-Type-Solar-Panels-1.png',
     p.featured ? 1 : 0,
     p.warranty || '5 Years Manufacturer Warranty',
     Number(p.rating ?? 5.0),
@@ -1780,8 +1904,8 @@ app.post('/api/products', requireAdminAuth, async (req: Request, res: Response) 
 app.put('/api/products/:id', requireAdminAuth, async (req: Request, res: Response) => {
   const id = Number(req.params.id);
   const p = req.body;
-  if (isPostgresReady()) {
-    return res.json({ products: await PgRepository.updateProduct(id, p) });
+  if (isMysqlReady()) {
+    return res.json({ products: await MysqlRepository.updateProduct(id, p) });
   }
 
   db.prepare(
@@ -1816,8 +1940,8 @@ app.put('/api/products/:id', requireAdminAuth, async (req: Request, res: Respons
 
 app.delete('/api/products/:id', requireAdminAuth, async (req: Request, res: Response) => {
   const id = Number(req.params.id);
-  if (isPostgresReady()) {
-    return res.json({ products: await PgRepository.deleteProduct(id) });
+  if (isMysqlReady()) {
+    return res.json({ products: await MysqlRepository.deleteProduct(id) });
   }
   db.prepare('DELETE FROM products WHERE id = ?').run(id);
   res.json({ products: SqlRepository.getProducts() });
@@ -1825,8 +1949,8 @@ app.delete('/api/products/:id', requireAdminAuth, async (req: Request, res: Resp
 
 app.post('/api/categories', requireAdminAuth, async (req: Request, res: Response) => {
   const c = req.body;
-  if (isPostgresReady()) {
-    return res.json({ categories: await PgRepository.upsertCategory(c) });
+  if (isMysqlReady()) {
+    return res.json({ categories: await MysqlRepository.upsertCategory(c) });
   }
   const id = c.id || Date.now();
   const slug =
@@ -1854,8 +1978,8 @@ app.post('/api/categories', requireAdminAuth, async (req: Request, res: Response
 app.put('/api/categories/:id', requireAdminAuth, async (req: Request, res: Response) => {
   const id = Number(req.params.id);
   const c = req.body;
-  if (isPostgresReady()) {
-    return res.json({ categories: await PgRepository.updateCategory(id, c) });
+  if (isMysqlReady()) {
+    return res.json({ categories: await MysqlRepository.updateCategory(id, c) });
   }
   db.prepare(
     `UPDATE categories SET name = ?, slug = ?, description = ?, image_url = ? WHERE id = ?`
@@ -1865,8 +1989,8 @@ app.put('/api/categories/:id', requireAdminAuth, async (req: Request, res: Respo
 
 app.delete('/api/categories/:id', requireAdminAuth, async (req: Request, res: Response) => {
   const id = Number(req.params.id);
-  if (isPostgresReady()) {
-    return res.json({ categories: await PgRepository.deleteCategory(id) });
+  if (isMysqlReady()) {
+    return res.json({ categories: await MysqlRepository.deleteCategory(id) });
   }
   db.prepare('DELETE FROM categories WHERE id = ?').run(id);
   res.json({ categories: SqlRepository.getCategories() });
@@ -1874,8 +1998,8 @@ app.delete('/api/categories/:id', requireAdminAuth, async (req: Request, res: Re
 
 app.post('/api/projects', requireAdminAuth, async (req: Request, res: Response) => {
   const proj = req.body;
-  if (isPostgresReady()) {
-    return res.json({ projects: await PgRepository.upsertProject(proj) });
+  if (isMysqlReady()) {
+    return res.json({ projects: await MysqlRepository.upsertProject(proj) });
   }
   let id = Number(proj.id || 0);
   if (!id) {
@@ -1925,8 +2049,8 @@ app.post('/api/projects', requireAdminAuth, async (req: Request, res: Response) 
 app.put('/api/projects/:id', requireAdminAuth, async (req: Request, res: Response) => {
   const id = Number(req.params.id);
   const proj = req.body;
-  if (isPostgresReady()) {
-    return res.json({ projects: await PgRepository.updateProject(id, proj) });
+  if (isMysqlReady()) {
+    return res.json({ projects: await MysqlRepository.updateProject(id, proj) });
   }
   const gallery = Array.isArray(proj.gallery) && proj.gallery.length > 0 ? proj.gallery : [proj.image_url];
   const videos = Array.isArray(proj.videos)
@@ -1969,8 +2093,8 @@ app.put('/api/projects/:id', requireAdminAuth, async (req: Request, res: Respons
 
 app.delete('/api/projects/:id', requireAdminAuth, async (req: Request, res: Response) => {
   const id = Number(req.params.id);
-  if (isPostgresReady()) {
-    return res.json({ projects: await PgRepository.deleteProject(id) });
+  if (isMysqlReady()) {
+    return res.json({ projects: await MysqlRepository.deleteProject(id) });
   }
   db.prepare('DELETE FROM projects WHERE id = ?').run(id);
   res.json({ projects: SqlRepository.getProjects() });
@@ -1978,8 +2102,8 @@ app.delete('/api/projects/:id', requireAdminAuth, async (req: Request, res: Resp
 
 app.post('/api/articles', requireAdminAuth, async (req: Request, res: Response) => {
   const a = req.body;
-  if (isPostgresReady()) {
-    return res.json({ articles: await PgRepository.upsertArticle(a) });
+  if (isMysqlReady()) {
+    return res.json({ articles: await MysqlRepository.upsertArticle(a) });
   }
   const id = a.id || Date.now();
   db.prepare(
@@ -2007,8 +2131,8 @@ app.post('/api/articles', requireAdminAuth, async (req: Request, res: Response) 
 app.put('/api/articles/:id', requireAdminAuth, async (req: Request, res: Response) => {
   const id = Number(req.params.id);
   const a = req.body;
-  if (isPostgresReady()) {
-    return res.json({ articles: await PgRepository.updateArticle(id, a) });
+  if (isMysqlReady()) {
+    return res.json({ articles: await MysqlRepository.updateArticle(id, a) });
   }
   db.prepare(
     `UPDATE articles SET
@@ -2033,8 +2157,8 @@ app.put('/api/articles/:id', requireAdminAuth, async (req: Request, res: Respons
 
 app.delete('/api/articles/:id', requireAdminAuth, async (req: Request, res: Response) => {
   const id = Number(req.params.id);
-  if (isPostgresReady()) {
-    return res.json({ articles: await PgRepository.deleteArticle(id) });
+  if (isMysqlReady()) {
+    return res.json({ articles: await MysqlRepository.deleteArticle(id) });
   }
   db.prepare('DELETE FROM articles WHERE id = ?').run(id);
   res.json({ articles: SqlRepository.getArticles() });
@@ -2042,8 +2166,8 @@ app.delete('/api/articles/:id', requireAdminAuth, async (req: Request, res: Resp
 
 app.post('/api/partners', requireAdminAuth, async (req: Request, res: Response) => {
   const p = req.body;
-  if (isPostgresReady()) {
-    return res.json({ partners: await PgRepository.upsertPartner(p) });
+  if (isMysqlReady()) {
+    return res.json({ partners: await MysqlRepository.upsertPartner(p) });
   }
   const id = p.id || Date.now();
   db.prepare(
@@ -2056,8 +2180,8 @@ app.post('/api/partners', requireAdminAuth, async (req: Request, res: Response) 
 // Registered BEFORE /api/partners/:id so 'reorder' does not match :id
 app.put('/api/partners/reorder', requireAdminAuth, async (req: Request, res: Response) => {
   const list = Array.isArray(req.body?.partners) ? req.body.partners : [];
-  if (isPostgresReady()) {
-    return res.json({ partners: await PgRepository.reorderPartners(list) });
+  if (isMysqlReady()) {
+    return res.json({ partners: await MysqlRepository.reorderPartners(list) });
   }
   const stmt = db.prepare('UPDATE partners SET sort_order = ? WHERE id = ?');
   const tx = db.transaction((items: any[]) => {
@@ -2072,8 +2196,8 @@ app.put('/api/partners/reorder', requireAdminAuth, async (req: Request, res: Res
 app.put('/api/partners/:id', requireAdminAuth, async (req: Request, res: Response) => {
   const id = Number(req.params.id);
   const p = req.body;
-  if (isPostgresReady()) {
-    return res.json({ partners: await PgRepository.updatePartner(id, p) });
+  if (isMysqlReady()) {
+    return res.json({ partners: await MysqlRepository.updatePartner(id, p) });
   }
   db.prepare(
     `UPDATE partners SET name = ?, logo_url = ?, category = ?, active = ?, sort_order = ? WHERE id = ?`
@@ -2083,8 +2207,8 @@ app.put('/api/partners/:id', requireAdminAuth, async (req: Request, res: Respons
 
 app.delete('/api/partners/:id', requireAdminAuth, async (req: Request, res: Response) => {
   const id = Number(req.params.id);
-  if (isPostgresReady()) {
-    return res.json({ partners: await PgRepository.deletePartner(id) });
+  if (isMysqlReady()) {
+    return res.json({ partners: await MysqlRepository.deletePartner(id) });
   }
   db.prepare('DELETE FROM partners WHERE id = ?').run(id);
   res.json({ partners: SqlRepository.getPartners() });
@@ -2101,8 +2225,8 @@ async function getStoredGoogleApiConfig(): Promise<{
   locationId?: string;
 }> {
   try {
-    if (isPostgresReady()) {
-      const cfg = await PgRepository.getSetting('google_gbp_config');
+    if (isMysqlReady()) {
+      const cfg = await MysqlRepository.getSetting('google_gbp_config');
       if (cfg) return cfg;
     } else {
       const row = db
@@ -2119,7 +2243,7 @@ async function getStoredGoogleApiConfig(): Promise<{
 }
 
 app.get('/api/reviews', async (_req: Request, res: Response) => {
-  const pg = isPostgresReady();
+  const pg = isMysqlReady();
   const storedCfg = await getStoredGoogleApiConfig();
   const hasLiveCredentials = Boolean(
     process.env.GOOGLE_BUSINESS_PROFILE_ACCESS_TOKEN ||
@@ -2138,7 +2262,7 @@ app.get('/api/reviews', async (_req: Request, res: Response) => {
     ).run();
   }
 
-  const reviews = pg ? await PgRepository.getReviews() : SqlRepository.getReviews();
+  const reviews = pg ? await MysqlRepository.getReviews() : SqlRepository.getReviews();
 
   res.json({
     profile_name: 'Shantis Designs Solar Solutions',
@@ -2154,8 +2278,8 @@ app.get('/api/reviews', async (_req: Request, res: Response) => {
 
 app.post('/api/reviews', requireAdminAuth, async (req: Request, res: Response) => {
   const r = req.body || {};
-  if (isPostgresReady()) {
-    return res.json({ reviews: await PgRepository.upsertReview(r) });
+  if (isMysqlReady()) {
+    return res.json({ reviews: await MysqlRepository.upsertReview(r) });
   }
   const id = r.id || Date.now();
   db.prepare(
@@ -2185,8 +2309,8 @@ app.post('/api/reviews', requireAdminAuth, async (req: Request, res: Response) =
 app.put('/api/reviews/:id', requireAdminAuth, async (req: Request, res: Response) => {
   const id = Number(req.params.id);
   const r = req.body || {};
-  if (isPostgresReady()) {
-    return res.json({ reviews: await PgRepository.updateReview(id, r) });
+  if (isMysqlReady()) {
+    return res.json({ reviews: await MysqlRepository.updateReview(id, r) });
   }
   db.prepare(
     `UPDATE reviews SET
@@ -2215,8 +2339,8 @@ app.put('/api/reviews/:id', requireAdminAuth, async (req: Request, res: Response
 
 app.delete('/api/reviews/:id', requireAdminAuth, async (req: Request, res: Response) => {
   const id = Number(req.params.id);
-  if (isPostgresReady()) {
-    return res.json({ reviews: await PgRepository.deleteReview(id) });
+  if (isMysqlReady()) {
+    return res.json({ reviews: await MysqlRepository.deleteReview(id) });
   }
   db.prepare('DELETE FROM reviews WHERE id = ?').run(id);
   res.json({ reviews: SqlRepository.getReviews() });
@@ -2225,7 +2349,7 @@ app.delete('/api/reviews/:id', requireAdminAuth, async (req: Request, res: Respo
 app.post('/api/reviews/sync-google', requireAdminAuth, async (req: Request, res: Response) => {
   const targetUrl = String(req.body?.url || SHANTIS_GBP_URL);
   const storedCfg = await getStoredGoogleApiConfig();
-  const pg = isPostgresReady();
+  const pg = isMysqlReady();
 
   const accessToken =
     req.body?.accessToken ||
@@ -2248,7 +2372,7 @@ app.post('/api/reviews/sync-google', requireAdminAuth, async (req: Request, res:
       locationId,
     };
     if (pg) {
-      await PgRepository.saveSetting('google_gbp_config', cfgPayload);
+      await MysqlRepository.saveSetting('google_gbp_config', cfgPayload);
     } else {
       db.prepare(
         `INSERT OR REPLACE INTO site_settings (key, value_json, updated_at) VALUES ('google_gbp_config', ?, ?)`
@@ -2503,7 +2627,7 @@ app.post('/api/reviews/sync-google', requireAdminAuth, async (req: Request, res:
 
   let finalReviews;
   if (pg) {
-    finalReviews = await PgRepository.syncGoogleReviews(verifiedGbpReviews);
+    finalReviews = await MysqlRepository.syncGoogleReviews(verifiedGbpReviews);
   } else {
     const existing = SqlRepository.getReviews();
     const upsertRev = db.prepare(
@@ -2560,6 +2684,9 @@ app.post('/api/reviews/sync-google', requireAdminAuth, async (req: Request, res:
 app.post('/api/media', requireAdminAuth, async (req: Request, res: Response) => {
   const m = req.body;
   const id = m.id || `media-${Date.now()}`;
+  if (isMysqlReady()) {
+    return res.json({ media: await MysqlRepository.upsertMedia({ ...m, id }) });
+  }
   const slug = String(m.name || id)
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-');
@@ -2576,29 +2703,24 @@ app.post('/api/media', requireAdminAuth, async (req: Request, res: Response) => 
     m.dimensions || '800 × 800 px',
     m.uploaded_at || new Date().toISOString().split('T')[0]
   );
-  await cacheImageBlobInSqlite(id, m.url);
-
-  if (isPostgresReady()) {
-    return res.json({ media: await PgRepository.upsertMedia({ ...m, id }) });
-  }
   res.json({ media: SqlRepository.getMediaList() });
 });
 
 app.delete('/api/media/:id', requireAdminAuth, async (req: Request, res: Response) => {
-  db.prepare('DELETE FROM media_assets WHERE id = ?').run(req.params.id);
-  if (isPostgresReady()) {
-    return res.json({ media: await PgRepository.deleteMedia(req.params.id) });
+  if (isMysqlReady()) {
+    return res.json({ media: await MysqlRepository.deleteMedia(String(req.params.id)) });
   }
+  db.prepare('DELETE FROM media_assets WHERE id = ?').run(req.params.id);
   res.json({ media: SqlRepository.getMediaList() });
 });
 
 app.put('/api/settings/:key', requireAdminAuth, async (req: Request, res: Response) => {
   const key = req.params.key;
-  if (isPostgresReady()) {
-    await PgRepository.saveSetting(key, req.body);
+  if (isMysqlReady()) {
+    await MysqlRepository.saveSetting(key, req.body);
     return res.json({
-      aboutData: await PgRepository.getAboutData(),
-      homepageConfig: await PgRepository.getHomepageConfig(),
+      aboutData: await MysqlRepository.getAboutData(),
+      homepageConfig: await MysqlRepository.getHomepageConfig(),
     });
   }
   db.prepare(
@@ -2610,96 +2732,408 @@ app.put('/api/settings/:key', requireAdminAuth, async (req: Request, res: Respon
   });
 });
 
-// Live Dynamic XML Sitemap Served Directly by Node.js
+// ============================================================================
+// SITE ANALYTICS (SITE KIT — PAGE VIEWS, CLICKS, SEARCHES, GA4 & GSC)
+// ============================================================================
+const ALLOWED_ANALYTICS_EVENTS = new Set([
+  'page_view',
+  'page_click',
+  'product_view',
+  'product_search',
+  'add_to_cart',
+  'cta_click',
+]);
+
+app.post('/api/analytics/event', rateLimit(120, 60 * 1000), async (req: Request, res: Response) => {
+  try {
+    const body = req.body || {};
+    const eventType = String(body.eventType || 'page_view').trim();
+    if (!ALLOWED_ANALYTICS_EVENTS.has(eventType)) {
+      return res.status(400).json({ error: 'Unsupported analytics event type' });
+    }
+
+    const ip = getClientIp(req);
+    const ipHash = crypto.createHash('sha256').update(`${ip}:shantis-analytics`).digest('hex').slice(0, 32);
+
+    const payload = {
+      eventType,
+      path: String(body.path || '/').slice(0, 255),
+      label: String(body.label || '').slice(0, 255),
+      searchQuery: String(body.searchQuery || '').trim().slice(0, 255),
+      productId: body.productId ? Number(body.productId) : null,
+      productName: String(body.productName || '').slice(0, 255),
+      referrer: String(body.referrer || req.headers.referer || '').slice(0, 512),
+      sessionId: String(body.sessionId || '').slice(0, 128),
+      deviceType: String(body.deviceType || 'desktop').slice(0, 32),
+      ipHash,
+    };
+
+    if (isMysqlReady()) {
+      await MysqlRepository.recordAnalyticsEvent(payload);
+    } else {
+      SqlRepository.recordAnalyticsEvent(payload);
+    }
+    res.json({ ok: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to record analytics event' });
+  }
+});
+
+app.get('/api/analytics/config', async (_req: Request, res: Response) => {
+  try {
+    const config = isMysqlReady()
+      ? await MysqlRepository.getAnalyticsConfig()
+      : SqlRepository.getAnalyticsConfig();
+    res.json({ config });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to load analytics config' });
+  }
+});
+
+app.put('/api/analytics/config', requireAdminAuth, async (req: Request, res: Response) => {
+  try {
+    const { ga4_measurement_id, gsc_verification_code, tracking_enabled } = req.body || {};
+    const ga4 = String(ga4_measurement_id || '').trim();
+    if (ga4 && !/^(G-[A-Z0-9]{6,16}|AW-[0-9]{6,14}|GT-[A-Z0-9]{6,16})$/i.test(ga4)) {
+      return res.status(400).json({
+        error: 'Invalid Google Measurement ID format. Use a GA4 ID such as G-XXXXXXXXXX.',
+      });
+    }
+    const saved = isMysqlReady()
+      ? await MysqlRepository.saveAnalyticsConfig({
+          ga4_measurement_id: ga4,
+          gsc_verification_code,
+          tracking_enabled,
+        })
+      : SqlRepository.saveAnalyticsConfig({
+          ga4_measurement_id: ga4,
+          gsc_verification_code,
+          tracking_enabled,
+        });
+    const actor = (req as AuthenticatedRequest).adminUser?.email || 'admin';
+    await logAudit(actor, 'ANALYTICS_CONFIG_UPDATED', `Updated Site Analytics config (GA4=${ga4 || 'none'})`, req);
+    res.json({ success: true, config: saved });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to save analytics config' });
+  }
+});
+
+app.get('/api/analytics/summary', requireAdminAuth, async (req: Request, res: Response) => {
+  try {
+    const days = Number(req.query.days || 30);
+    const summary = isMysqlReady()
+      ? await MysqlRepository.getAnalyticsSummary(days)
+      : SqlRepository.getAnalyticsSummary(days);
+    const config = isMysqlReady()
+      ? await MysqlRepository.getAnalyticsConfig()
+      : SqlRepository.getAnalyticsConfig();
+    res.json({ summary, config });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to compute analytics summary' });
+  }
+});
+
+// ============================================================================
+// CANONICAL XML SITEMAPS & ROBOTS.TXT (ONLY CANONICAL HTTP-200 INDEXABLE URLS)
+// ============================================================================
+
+const CANONICAL_STATIC_SITEMAP_ENTRIES = [
+  { loc: 'https://shantisdesigns.co.ke/', priority: '1.0', changefreq: 'daily' },
+  { loc: 'https://shantisdesigns.co.ke/shop/', priority: '0.95', changefreq: 'daily' },
+  { loc: 'https://shantisdesigns.co.ke/projects/', priority: '0.92', changefreq: 'weekly' },
+  { loc: 'https://shantisdesigns.co.ke/about/', priority: '0.85', changefreq: 'monthly' },
+  { loc: 'https://shantisdesigns.co.ke/contact-2/', priority: '0.85', changefreq: 'monthly' },
+  { loc: 'https://shantisdesigns.co.ke/blog/', priority: '0.88', changefreq: 'weekly' },
+  { loc: 'https://shantisdesigns.co.ke/solar-installation-kenya/', priority: '0.95', changefreq: 'weekly' },
+  { loc: 'https://shantisdesigns.co.ke/solar-installation-nairobi/', priority: '0.92', changefreq: 'weekly' },
+  { loc: 'https://shantisdesigns.co.ke/solar-installation-mombasa/', priority: '0.92', changefreq: 'weekly' },
+  { loc: 'https://shantisdesigns.co.ke/solar-installation-kisumu/', priority: '0.92', changefreq: 'weekly' },
+  { loc: 'https://shantisdesigns.co.ke/solar-installation-meru/', priority: '0.92', changefreq: 'weekly' },
+  { loc: 'https://shantisdesigns.co.ke/solar-installation-nakuru/', priority: '0.92', changefreq: 'weekly' },
+  { loc: 'https://shantisdesigns.co.ke/solar-installation-isiolo/', priority: '0.92', changefreq: 'weekly' },
+  { loc: 'https://shantisdesigns.co.ke/solar-installation-machakos/', priority: '0.92', changefreq: 'weekly' },
+  { loc: 'https://shantisdesigns.co.ke/terms-and-conditions/', priority: '0.50', changefreq: 'yearly' },
+  { loc: 'https://shantisdesigns.co.ke/privacy-policy/', priority: '0.50', changefreq: 'yearly' },
+];
+
+function wrapUrlsetXml(entries: Array<{ loc: string; lastmod: string; changefreq: string; priority: string }>): string {
+  const body = entries
+    .map(
+      (u) =>
+        `  <url>\n    <loc>${u.loc}</loc>\n    <lastmod>${u.lastmod}</lastmod>\n    <changefreq>${u.changefreq}</changefreq>\n    <priority>${u.priority}</priority>\n  </url>`
+    )
+    .join('\n');
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${body}\n</urlset>`;
+}
+
+// Primary XML Sitemap (248 canonical, indexable HTTP 200 URLs; excludes non-indexable /order-tracking/)
 app.get('/sitemap.xml', async (_req: Request, res: Response) => {
-  const pg = isPostgresReady();
-  const products = pg ? await PgRepository.getProducts() : SqlRepository.getProducts();
-  const categories = pg ? await PgRepository.getCategories() : SqlRepository.getCategories();
-  const projects = pg ? await PgRepository.getProjects() : SqlRepository.getProjects();
-  const articles = pg ? await PgRepository.getArticles() : SqlRepository.getArticles();
+  await dbInitPromise;
+  if (isStrictMysqlMode && !isMysqlReady()) {
+    return res.status(503).type('text/plain').send('Database temporarily unavailable');
+  }
+  const pub = await getPublicDataset();
   const today = new Date().toISOString().split('T')[0];
 
-  const staticPaths = [
-    { loc: 'https://shantisdesigns.co.ke/', priority: '1.0', changefreq: 'daily' },
-    { loc: 'https://shantisdesigns.co.ke/shop/', priority: '0.95', changefreq: 'daily' },
-    { loc: 'https://shantisdesigns.co.ke/projects/', priority: '0.92', changefreq: 'weekly' },
-    { loc: 'https://shantisdesigns.co.ke/about/', priority: '0.85', changefreq: 'monthly' },
-    { loc: 'https://shantisdesigns.co.ke/contact-2/', priority: '0.85', changefreq: 'monthly' },
-    { loc: 'https://shantisdesigns.co.ke/order-tracking/', priority: '0.75', changefreq: 'monthly' },
-    { loc: 'https://shantisdesigns.co.ke/blog/', priority: '0.88', changefreq: 'weekly' },
-    { loc: 'https://shantisdesigns.co.ke/solar-installation-kenya/', priority: '0.95', changefreq: 'weekly' },
-    { loc: 'https://shantisdesigns.co.ke/solar-installation-nairobi/', priority: '0.92', changefreq: 'weekly' },
-    { loc: 'https://shantisdesigns.co.ke/solar-installation-mombasa/', priority: '0.92', changefreq: 'weekly' },
-    { loc: 'https://shantisdesigns.co.ke/solar-installation-kisumu/', priority: '0.92', changefreq: 'weekly' },
-    { loc: 'https://shantisdesigns.co.ke/solar-installation-meru/', priority: '0.92', changefreq: 'weekly' },
-    { loc: 'https://shantisdesigns.co.ke/solar-installation-nakuru/', priority: '0.92', changefreq: 'weekly' },
-    { loc: 'https://shantisdesigns.co.ke/solar-installation-isiolo/', priority: '0.92', changefreq: 'weekly' },
-    { loc: 'https://shantisdesigns.co.ke/solar-installation-machakos/', priority: '0.92', changefreq: 'weekly' },
-    { loc: 'https://shantisdesigns.co.ke/terms-and-conditions/', priority: '0.50', changefreq: 'yearly' },
-    { loc: 'https://shantisdesigns.co.ke/privacy-policy/', priority: '0.50', changefreq: 'yearly' },
+  const entries = [
+    ...CANONICAL_STATIC_SITEMAP_ENTRIES.map((u) => ({ ...u, lastmod: today })),
+    ...pub.categories.map((c: any) => ({
+      loc: `https://shantisdesigns.co.ke/product-category/${c.slug}/`,
+      lastmod: today,
+      changefreq: 'weekly',
+      priority: '0.88',
+    })),
+    ...pub.products.map((p: any) => ({
+      loc: `https://shantisdesigns.co.ke/product/${p.slug}/`,
+      lastmod: today,
+      changefreq: 'weekly',
+      priority: '0.85',
+    })),
+    ...pub.projects.map((pr: any) => ({
+      loc: `https://shantisdesigns.co.ke/portfolio/${pr.slug}/`,
+      lastmod: today,
+      changefreq: 'monthly',
+      priority: '0.85',
+    })),
+    ...pub.articles.map((a: any) => ({
+      loc: `https://shantisdesigns.co.ke/blog/${a.slug}/`,
+      lastmod: String(a.published_at || today).slice(0, 10),
+      changefreq: 'monthly',
+      priority: '0.85',
+    })),
   ];
 
-  const urlsXml = [
-    ...staticPaths.map(
-      (u) =>
-        `  <url>\n    <loc>${u.loc}</loc>\n    <lastmod>${today}</lastmod>\n    <changefreq>${u.changefreq}</changefreq>\n    <priority>${u.priority}</priority>\n  </url>`
-    ),
-    ...categories.map(
-      (c) =>
-        `  <url>\n    <loc>https://shantisdesigns.co.ke/product-category/${c.slug}/</loc>\n    <lastmod>${today}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>0.88</priority>\n  </url>`
-    ),
-    ...products.map(
-      (p) =>
-        `  <url>\n    <loc>https://shantisdesigns.co.ke/product/${p.slug}/</loc>\n    <lastmod>${today}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>0.85</priority>\n  </url>`
-    ),
-    ...projects.map(
-      (pr) =>
-        `  <url>\n    <loc>https://shantisdesigns.co.ke/portfolio/${pr.slug}/</loc>\n    <lastmod>${today}</lastmod>\n    <changefreq>monthly</changefreq>\n    <priority>0.85</priority>\n  </url>`
-    ),
-    ...articles.map(
-      (a) =>
-        `  <url>\n    <loc>https://shantisdesigns.co.ke/blog/${a.slug}/</loc>\n    <lastmod>${a.published_at || today}</lastmod>\n    <changefreq>monthly</changefreq>\n    <priority>0.85</priority>\n  </url>`
-    ),
-  ].join('\n');
+  res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=900');
+  res.send(wrapUrlsetXml(entries));
+});
 
-  const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urlsXml}\n</urlset>`;
-  res.setHeader('Content-Type', 'application/xml');
+// Segmented Sitemap Index & Category/Product/Project/Article Sub-Sitemaps
+app.get('/sitemap-index.xml', (_req: Request, res: Response) => {
+  const today = new Date().toISOString().split('T')[0];
+  const subSitemaps = [
+    'https://shantisdesigns.co.ke/sitemap-pages.xml',
+    'https://shantisdesigns.co.ke/sitemap-categories.xml',
+    'https://shantisdesigns.co.ke/sitemap-products.xml',
+    'https://shantisdesigns.co.ke/sitemap-projects.xml',
+    'https://shantisdesigns.co.ke/sitemap-articles.xml',
+  ];
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${subSitemaps
+    .map((loc) => `  <sitemap>\n    <loc>${loc}</loc>\n    <lastmod>${today}</lastmod>\n  </sitemap>`)
+    .join('\n')}\n</sitemapindex>`;
+  res.setHeader('Content-Type', 'application/xml; charset=utf-8');
   res.send(xml);
 });
 
-app.get('/robots.txt', (_req: Request, res: Response) => {
-  res.setHeader('Content-Type', 'text/plain');
+app.get('/sitemap-pages.xml', (_req: Request, res: Response) => {
+  const today = new Date().toISOString().split('T')[0];
+  res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+  res.send(wrapUrlsetXml(CANONICAL_STATIC_SITEMAP_ENTRIES.map((u) => ({ ...u, lastmod: today }))));
+});
+
+app.get('/sitemap-categories.xml', async (_req: Request, res: Response) => {
+  const pub = await getPublicDataset();
+  const today = new Date().toISOString().split('T')[0];
+  res.setHeader('Content-Type', 'application/xml; charset=utf-8');
   res.send(
-    `User-agent: *\nAllow: /\nAllow: /shop/\nAllow: /product/\nAllow: /product-category/\nAllow: /projects/\nAllow: /about/\nAllow: /contact-2/\nAllow: /blog/\nAllow: /solar-installation-kenya/\nDisallow: /api/auth/\nSitemap: https://shantisdesigns.co.ke/sitemap.xml\n`
+    wrapUrlsetXml(
+      pub.categories.map((c: any) => ({
+        loc: `https://shantisdesigns.co.ke/product-category/${c.slug}/`,
+        lastmod: today,
+        changefreq: 'weekly',
+        priority: '0.88',
+      }))
+    )
+  );
+});
+
+app.get('/sitemap-products.xml', async (_req: Request, res: Response) => {
+  const pub = await getPublicDataset();
+  const today = new Date().toISOString().split('T')[0];
+  res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+  res.send(
+    wrapUrlsetXml(
+      pub.products.map((p: any) => ({
+        loc: `https://shantisdesigns.co.ke/product/${p.slug}/`,
+        lastmod: today,
+        changefreq: 'weekly',
+        priority: '0.85',
+      }))
+    )
+  );
+});
+
+app.get('/sitemap-projects.xml', async (_req: Request, res: Response) => {
+  const pub = await getPublicDataset();
+  const today = new Date().toISOString().split('T')[0];
+  res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+  res.send(
+    wrapUrlsetXml(
+      pub.projects.map((pr: any) => ({
+        loc: `https://shantisdesigns.co.ke/portfolio/${pr.slug}/`,
+        lastmod: today,
+        changefreq: 'monthly',
+        priority: '0.85',
+      }))
+    )
+  );
+});
+
+app.get('/sitemap-articles.xml', async (_req: Request, res: Response) => {
+  const pub = await getPublicDataset();
+  const today = new Date().toISOString().split('T')[0];
+  res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+  res.send(
+    wrapUrlsetXml(
+      pub.articles.map((a: any) => ({
+        loc: `https://shantisdesigns.co.ke/blog/${a.slug}/`,
+        lastmod: String(a.published_at || today).slice(0, 10),
+        changefreq: 'monthly',
+        priority: '0.85',
+      }))
+    )
+  );
+});
+
+app.get('/robots.txt', (_req: Request, res: Response) => {
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+  res.send(
+    [
+      'User-agent: *',
+      'Allow: /',
+      'Allow: /assets/',
+      'Allow: /wp-content/uploads/',
+      'Allow: /shop/',
+      'Allow: /product/',
+      'Allow: /product-category/',
+      'Allow: /projects/',
+      'Allow: /portfolio/',
+      'Allow: /about/',
+      'Allow: /contact-2/',
+      'Allow: /blog/',
+      'Allow: /solar-installation-kenya/',
+      'Disallow: /api/',
+      'Disallow: /admin/',
+      'Disallow: /cart/',
+      'Disallow: /checkout/',
+      'Disallow: /order-tracking/',
+      'Disallow: /*?s=*',
+      '',
+      'Sitemap: https://shantisdesigns.co.ke/sitemap.xml',
+      'Sitemap: https://shantisdesigns.co.ke/sitemap-index.xml',
+      '',
+    ].join('\n')
   );
 });
 
 // ============================================================================
-// VITE DEV MIDDLEWARE / PRODUCTION STATIC ASSETS
+// VITE DEV MIDDLEWARE / PRODUCTION STATIC ASSETS + DYNAMIC SSR SEO ENGINE
 // ============================================================================
 
-async function startServer() {
-  if (isPostgresConfigured()) {
-    await postgresInitPromise;
+async function renderSeoHtmlResponse(
+  req: Request,
+  res: Response,
+  rawTemplateHtml: string
+) {
+  const pub = await getPublicDataset();
+  const seoDataset: SeoDataset = {
+    products: pub.products,
+    categories: pub.categories,
+    projects: pub.projects,
+    articles: pub.articles,
+  };
+
+  const queryMap: Record<string, string | undefined> = {};
+  for (const [k, v] of Object.entries(req.query || {})) {
+    queryMap[k] = Array.isArray(v) ? String(v[0] || '') : v != null ? String(v) : undefined;
   }
 
+  const page = resolveSeoRoute(req.path || '/', queryMap, seoDataset);
+  if (page.statusCode === 301 && page.redirectUrl) {
+    return res.redirect(301, page.redirectUrl);
+  }
+
+  const finalHtml = injectSeoIntoHtmlTemplate(rawTemplateHtml, page);
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  if (page.robots.startsWith('noindex')) {
+    res.setHeader('X-Robots-Tag', page.robots);
+  }
+  return res.status(page.statusCode).send(finalHtml);
+}
+
+async function startServer() {
+  await dbInitPromise;
+
   const distPath = path.resolve(process.cwd(), 'dist');
+  const wpUploadsDirs = [
+    path.resolve(process.cwd(), 'dist/wp-content/uploads'),
+    path.resolve(process.cwd(), 'wp-content/uploads'),
+    path.resolve(process.cwd(), 'public/wp-content/uploads'),
+  ];
+  for (const dir of wpUploadsDirs) {
+    app.use(
+      '/wp-content/uploads',
+      express.static(dir, {
+        maxAge: '1y',
+        fallthrough: true,
+        setHeaders: (res, filePath) => {
+          const lower = filePath.toLowerCase();
+          if (lower.endsWith('.avif')) {
+            res.setHeader('Content-Type', 'image/avif');
+          } else if (lower.endsWith('.webp')) {
+            res.setHeader('Content-Type', 'image/webp');
+          }
+        },
+      })
+    );
+  }
+
   const isProd =
     (process.env.NODE_ENV === 'production' || process.env.CPANEL_ENV === 'production') &&
     fs.existsSync(distPath);
 
   if (isProd) {
-    app.use(express.static(distPath));
-    app.get(/.*/, (_req: Request, res: Response) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+    // Serve static JS/CSS/image assets with index: false so "/" and all routes pass through the SSR SEO engine
+    app.use(
+      express.static(distPath, {
+        index: false,
+        maxAge: '30d',
+      })
+    );
+
+    const distIndexFile = path.join(distPath, 'index.html');
+    let cachedProdTemplate = fs.existsSync(distIndexFile)
+      ? fs.readFileSync(distIndexFile, 'utf8')
+      : '';
+
+    app.get(/.*/, async (req: Request, res: Response) => {
+      try {
+        if (!cachedProdTemplate && fs.existsSync(distIndexFile)) {
+          cachedProdTemplate = fs.readFileSync(distIndexFile, 'utf8');
+        }
+        return await renderSeoHtmlResponse(req, res, cachedProdTemplate);
+      } catch {
+        return res.sendFile(distIndexFile);
+      }
     });
   } else {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
-      appType: 'spa',
+      appType: 'custom',
     });
     app.use(vite.middlewares);
+
+    app.get(/.*/, async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const rawTemplate = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, rawTemplate);
+        return await renderSeoHtmlResponse(req, res, transformed);
+      } catch (err) {
+        vite.ssrFixStacktrace(err as Error);
+        next(err);
+      }
+    });
   }
 
   const rawPort = process.env.PORT;

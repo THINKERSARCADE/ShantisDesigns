@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   ShoppingCart,
   Search,
@@ -12,6 +12,7 @@ import {
   PackageSearch
 } from 'lucide-react';
 import { Product, Category } from '../types';
+import { AnalyticsService } from '../services/analytics';
 
 export type NavPage =
   | 'home'
@@ -62,6 +63,15 @@ export const Header: React.FC<HeaderProps> = ({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [showSearchResults, setShowSearchResults] = useState(false);
   const [departmentsDropdownOpen, setDepartmentsDropdownOpen] = useState(false);
+
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (q.length < 2) return;
+    const timer = setTimeout(() => {
+      AnalyticsService.trackSearch(q, window.location.pathname || '/');
+    }, 850);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
 
   const filteredProducts = searchQuery.trim()
     ? products

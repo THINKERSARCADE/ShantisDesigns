@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Product, Category, StockStatus } from '../../types';
+import { AnalyticsService } from '../../services/analytics';
 import {
   Search,
   Grid,
@@ -51,6 +52,15 @@ export const ShopPage: React.FC<ShopPageProps> = ({
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
   const [addedIds, setAddedIds] = useState<number[]>([]);
+
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (q.length < 2) return;
+    const timer = setTimeout(() => {
+      AnalyticsService.trackSearch(q, '/shop/');
+    }, 850);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
 
   // Find active category from slug
   const activeCategory = selectedCategorySlug

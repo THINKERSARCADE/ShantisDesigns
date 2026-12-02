@@ -324,21 +324,50 @@ export const Footer: React.FC<FooterProps> = ({
           </div>
         </div>
 
-        {/* Bottom Copyright Bar */}
-        <div className="pt-6 flex flex-col sm:flex-row items-center justify-between text-xs text-slate-600 gap-3">
-          <p>
-            © {new Date().getFullYear()} Shantis Designs Limited (trading as Shantis Solar Solutions). All rights reserved.
-          </p>
-          <div className="flex flex-wrap items-center gap-3 text-[11px]">
-            <button onClick={() => go('terms')} className="hover:text-[#F58220] font-semibold cursor-pointer">
-              Terms & Conditions
-            </button>
-            <span>•</span>
-            <button onClick={() => go('privacy')} className="hover:text-[#F58220] font-semibold cursor-pointer">
-              Privacy Policy
-            </button>
-            <span>•</span>
-            <span>Nairobi • Meru • Mombasa • Kisumu • Nakuru • Isiolo • Machakos</span>
+        {/* Bottom Copyright Bar & Thinkers Arcade Attribution */}
+        <div className="pt-6 flex flex-col gap-3 text-xs text-slate-600">
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
+            <div className="text-center sm:text-left space-y-1">
+              <p>
+                © {new Date().getFullYear()} Shantis Designs Limited (trading as Shantis Solar Solutions). All rights reserved.
+              </p>
+              <p className="text-[11px] font-semibold text-slate-700">
+                Shantis Designs Solar Solutions — Solar Panels, Hybrid Inverters, Lithium Batteries &amp; Borehole Pumps in Kenya • EPRA Cat CV &amp; V1 Licensed • Developed &amp; Managed by{' '}
+                <a
+                  href="https://www.thinkersarcade.co.ke"
+                  target="_blank"
+                  rel="noopener"
+                  className="text-[#238B3D] hover:text-[#F58220] font-extrabold underline decoration-dotted"
+                >
+                  Thinkers Arcade (www.thinkersarcade.co.ke)
+                </a>
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center sm:justify-end gap-3 text-[11px]">
+              <a
+                href="/terms-and-conditions/"
+                onClick={(e) => {
+                  e.preventDefault();
+                  go('terms');
+                }}
+                className="hover:text-[#F58220] font-semibold cursor-pointer"
+              >
+                Terms &amp; Conditions
+              </a>
+              <span>•</span>
+              <a
+                href="/privacy-policy/"
+                onClick={(e) => {
+                  e.preventDefault();
+                  go('privacy');
+                }}
+                className="hover:text-[#F58220] font-semibold cursor-pointer"
+              >
+                Privacy Policy
+              </a>
+              <span>•</span>
+              <span>Nairobi • Meru • Mombasa • Kisumu • Nakuru • Isiolo • Machakos</span>
+            </div>
           </div>
         </div>
       </div>

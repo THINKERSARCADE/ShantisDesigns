@@ -33,7 +33,7 @@ export const INITIAL_HOMEPAGE_CONFIG: HomepageConfig = {
   hero_subheadline:
     'Shantis Solar Solutions is a licensed solar engineering, procurement, and construction company dedicated to delivering reliable, affordable, and sustainable clean energy solutions across Africa.',
   hero_image_url:
-    'https://shantisprojects.lovable.app/__l5e/assets-v1/0f44c6c4-ebd7-4883-bae0-17c6dbe786a5/tatu-city.jpg',
+    '/assets/projects/tatu-city.jpg',
   primary_cta_label: 'Explore Solar Shop',
   secondary_cta_label: 'Request Installation Sizing Quote',
   epc_banner_title: 'Turnkey Solar EPC & Engineering Services',
@@ -54,7 +54,7 @@ export const INITIAL_HOMEPAGE_CONFIG: HomepageConfig = {
         'Custom 15kWp to 1MWp rooftop and ground-mount solar arrays engineered with hybrid and grid-tied technology to eliminate daytime electricity bills.',
       capacity_range: '15kW - 1MW+',
       image_url:
-        'https://shantisprojects.lovable.app/__l5e/assets-v1/42c480d8-3867-4b6a-861f-6806fe336bb4/ruiru-secondary-school.jpeg',
+        '/assets/projects/ruiru-secondary-school.jpeg',
       highlight_metric: 'Save up to 85% on KPLC Tariffs',
     },
     {
@@ -65,7 +65,7 @@ export const INITIAL_HOMEPAGE_CONFIG: HomepageConfig = {
         'Smart 5kW to 15kW hybrid inverters paired with Lithium Valley LiFePO4 battery walls providing seamless power during KPLC outages.',
       capacity_range: '5kW - 15kW',
       image_url:
-        'https://shantisprojects.lovable.app/__l5e/assets-v1/4650b33c-0d40-47c5-96df-890cad0ba5c6/thika-road-residential.jpeg',
+        '/assets/projects/thika-road-residential.jpeg',
       highlight_metric: '0ms Uninterrupted UPS Switching',
     },
     {
@@ -77,7 +77,7 @@ export const INITIAL_HOMEPAGE_CONFIG: HomepageConfig = {
         'Direct solar-drive Doyin borehole pumps and pressurized solar water heating systems operating with zero electric geyser or diesel fuel expenses.',
       capacity_range: '0.75HP - 10HP Pumps & 200L-300L Heaters',
       image_url:
-        'https://shantisprojects.lovable.app/__l5e/assets-v1/fb447bc0-6cb0-4aa7-b06e-08cb9baad0c8/kabete-water.jpg',
+        '/assets/projects/kabete-water.jpg',
       highlight_metric: 'Zero Diesel or Electric Heating Costs',
     },
   ],
@@ -250,14 +250,20 @@ export class StorageService {
           ...getAuthHeaders(),
         },
       });
+      let data: any = null;
+      try {
+        data = await res.json();
+      } catch {
+        data = null;
+      }
       if (!res.ok) {
         sqlCache.isConnected = false;
-        throw new Error(`Node.js SQL Server returned HTTP ${res.status}`);
+        const detail = data?.details || data?.message || data?.error || `HTTP ${res.status}`;
+        throw new Error(detail);
       }
-      const data = await res.json();
       if (!data || !data.live) {
         sqlCache.isConnected = false;
-        throw new Error('Node.js SQL Server did not return a live state.');
+        throw new Error(data?.error || 'Database server did not confirm an active connection.');
       }
 
       sqlCache.isConnected = true;
@@ -291,9 +297,9 @@ export class StorageService {
         aboutData: sqlCache.aboutData,
         homepageConfig: sqlCache.homepagePublished,
       };
-    } catch {
+    } catch (err: any) {
       sqlCache.isConnected = false;
-      throw new Error('Node.js SQLite Backend Server is offline.');
+      throw new Error(err?.message || 'Node.js & SQL Database Server is offline.');
     }
   }
 
